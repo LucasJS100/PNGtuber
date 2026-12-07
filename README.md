@@ -37,18 +37,16 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 ### Privacidade
 
 - Para animar as poses, o app lê teclado, mouse e controle **somente enquanto uma pose está ligada**. Nada é gravado ou enviado: só o estado do momento fica na memória.
-- No modo de teclas **"Só as de jogo"** (padrão), só as teclas de jogo do lado esquerdo acendem; nas outras as mãos fingem digitar sem mostrar a tecla, então ninguém consegue ler o que você escreve no chat.
+- Modo de teclas **"Automático"** (padrão): no jogo as teclas apertadas acendem; quando você começa a digitar texto (chat), as mãos fingem digitar sem mostrar quais teclas, então ninguém consegue ler o que você escreve. **"Só as de jogo"** nunca mostra as teclas de texto e **"Todas"** mostra tudo.
 
 ## Publicar uma versão nova (Releases)
 
 O arquivo `.github/workflows/release.yml` compila o app no GitHub. Para publicar:
 
-```bash
-git tag v1.1.0
-git push origin v1.1.0
-```
+1. Mande as mudanças para o GitHub (commit + push).
+2. Na página do repositório: **Releases → Draft a new release**, crie uma tag nova (ex.: `v1.2.0`) e clique em **Publish release**.
 
-Em alguns minutos aparece a Release com o `.zip` pronto. Também dá para rodar à mão na aba **Actions → Release → Run workflow**.
+Em alguns minutos o `.zip` com o `.exe` aparece em *Assets* da Release. Também dá para rodar à mão na aba **Actions → Release → Run workflow**.
 
 ## Compilar
 
