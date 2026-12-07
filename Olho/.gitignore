@@ -1,0 +1,17 @@
+# compilação
+/target
+
+# o programa compilado (publique em "Releases" no GitHub em vez de no código)
+*.exe
+
+# configurações e registro pessoais
+olho.toml
+olho.log
+
+# scripts temporários de limpeza
+Limpar pasta antiga.bat
+limpar-pasta-antiga.ps1
+
+# Python / Blender
+__pycache__/
+*.blend1

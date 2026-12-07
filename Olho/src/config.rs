@@ -1,0 +1,298 @@
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// galaxia, ceu, hiperespaco, nebulosa, roxo, escuro, verde, azul, magenta, cor
+    pub fundo: String,
+    /// usada quando fundo = "cor"
+    pub cor: String,
+    /// parte do nome do microfone (vazio = padrão do Windows)
+    pub microfone: String,
+    pub ganho: f32,
+    pub limiar: f32,
+    pub tamanho: f32,
+    pub zoom: f32,
+    pub foco: f32,
+    pub mover_x: f32,
+    pub mover_y: f32,
+    pub reacao_fundo: f32,
+    /// como o boneco reage à voz: padrao, pulsar, tremer, quicar, girar, flutuar, olhar
+    pub reacao: String,
+    /// força da reação (0.2 a 2)
+    pub intensidade: f32,
+    pub raios: bool,
+    pub faiscas: bool,
+    pub profundidade: bool,
+    pub contorno: bool,
+    /// fundos de imagem (pasta "fundos"): movimento lento de câmera
+    pub imagem_movimento: bool,
+    /// fundos de imagem: granulado de filme
+    pub imagem_granulado: bool,
+    /// fundos de imagem: escurece para o personagem destacar (0 a 0.8)
+    pub imagem_escurecer: f32,
+    /// acessório nas mãos: nenhuma, controle, teclado, auto (muda sozinho pelo que você usa)
+    pub pose: String,
+    /// teclas que aparecem no teclado: "jogo" (só as de jogo, lado esquerdo) ou "todas"
+    pub teclas: String,
+    /// brilho das mãos e das teclas acesas (0 a 2)
+    pub pose_brilho: f32,
+    pub controle: Prop,
+    pub teclado: Prop,
+    /// tecla do AFK (código de tecla virtual do Windows; 0 = nenhuma) e modificadores (1 Alt, 2 Ctrl, 4 Shift)
+    pub afk_tecla: u32,
+    pub afk_mods: u32,
+    /// mutar o microfone no Windows enquanto estiver AFK
+    pub afk_mutar: bool,
+    /// tecla do tchau (aceno) — mesmo formato da do AFK
+    pub tchau_tecla: u32,
+    pub tchau_mods: u32,
+    pub camera: Camera,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Prop {
+    pub tamanho: f32,
+    /// graus: 0 = deitado, 90 = de pé virado para a câmera
+    pub inclinacao: f32,
+    /// graus: 0 = virado para o personagem, 180 = virado para quem assiste
+    pub giro: f32,
+    pub altura: f32,
+    pub lado: f32,
+}
+
+impl Default for Prop {
+    fn default() -> Self {
+        Self { tamanho: 1.0, inclinacao: 38.0, giro: 0.0, altura: 0.0, lado: 0.0 }
+    }
+}
+
+impl Prop {
+    fn sanitize(&mut self) {
+        self.tamanho = self.tamanho.clamp(0.3, 2.5);
+        self.inclinacao = self.inclinacao.clamp(0.0, 90.0);
+        self.giro = self.giro.clamp(-180.0, 180.0);
+        self.altura = self.altura.clamp(-1.0, 1.0);
+        self.lado = self.lado.clamp(-1.0, 1.0);
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Camera {
+    pub largura: u32,
+    pub altura: u32,
+    pub fps: u32,
+    /// mostra a janela de prévia
+    pub previa: bool,
+    /// "limitada" (16-235) ou "completa" (0-255)
+    pub faixa: String,
+    /// "709" ou "601"
+    pub matriz: String,
+    pub saturacao: f32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            fundo: "galaxia".into(),
+            cor: "#3b1d63".into(),
+            microfone: String::new(),
+            ganho: 10.0,
+            limiar: 0.08,
+            tamanho: 0.95,
+            zoom: 1.0,
+            foco: 1.0,
+            mover_x: 0.0,
+            mover_y: 0.0,
+            reacao_fundo: 0.35,
+            reacao: "padrao".into(),
+            intensidade: 1.0,
+            raios: true,
+            faiscas: true,
+            profundidade: true,
+            contorno: true,
+            imagem_movimento: true,
+            imagem_granulado: true,
+            imagem_escurecer: 0.15,
+            pose: "nenhuma".into(),
+            teclas: "jogo".into(),
+            pose_brilho: 1.0,
+            controle: Prop::default(),
+            teclado: Prop { inclinacao: 35.0, ..Prop::default() },
+            afk_tecla: 0,
+            afk_mods: 0,
+            afk_mutar: true,
+            tchau_tecla: 0,
+            tchau_mods: 0,
+            camera: Camera::default(),
+        }
+    }
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            largura: 1280,
+            altura: 720,
+            fps: 30,
+            previa: true,
+            faixa: "limitada".into(),
+            matriz: "709".into(),
+            saturacao: 1.0,
+        }
+    }
+}
+
+const HEADER: &str = "\
+# Olho Estelar — configurações (o app recarrega sozinho quando você salva)
+# fundo: galaxia, ceu, hiperespaco, nebulosa, roxo, escuro, verde, azul, magenta, cor
+#        ou img:NOME para uma imagem da pasta fundos (png/jpg, ex.: img:backrooms)
+# microfone: parte do nome do microfone (vazio = padrão do Windows)
+# ganho: sensibilidade | limiar: filtro de ruído (0 a 1)
+# reacao: padrao, pulsar, tremer, quicar, girar, flutuar, olhar | intensidade 0.2-2
+# zoom 0.5-4 | foco 0 (corpo) a 1 (cabeça) | mover_x / mover_y: -0.6 a 0.6
+# pose: nenhuma, controle, teclado ou auto | teclas: jogo (só as de jogo) ou todas
+# [controle] e [teclado]: tamanho 0.3-2.5, inclinacao 0-90, giro -180 a 180, altura e lado -1 a 1
+# camera.largura/altura/fps só valem ao reabrir o app
+# camera.faixa: limitada ou completa | camera.matriz: 709 ou 601 (ajuste de cor)
+
+";
+
+impl Config {
+    pub fn sanitize(&mut self) {
+        self.zoom = self.zoom.clamp(0.5, 4.0);
+        self.foco = self.foco.clamp(0.0, 1.0);
+        self.mover_x = self.mover_x.clamp(-0.6, 0.6);
+        self.mover_y = self.mover_y.clamp(-0.6, 0.6);
+        self.tamanho = self.tamanho.clamp(0.2, 2.0);
+        self.ganho = self.ganho.clamp(0.1, 100.0);
+        self.limiar = self.limiar.clamp(0.0, 0.95);
+        self.reacao_fundo = self.reacao_fundo.clamp(0.0, 1.0);
+        self.intensidade = self.intensidade.clamp(0.2, 2.0);
+        self.imagem_escurecer = self.imagem_escurecer.clamp(0.0, 0.8);
+        self.pose_brilho = self.pose_brilho.clamp(0.0, 2.0);
+        self.controle.sanitize();
+        self.teclado.sanitize();
+        if !["nenhuma", "controle", "teclado", "auto"].contains(&self.pose.as_str()) {
+            self.pose = "nenhuma".into();
+        }
+        if self.teclas != "todas" {
+            self.teclas = "jogo".into();
+        }
+        let c = &mut self.camera;
+        c.largura = (c.largura.clamp(320, 3840) / 2) * 2;
+        c.altura = (c.altura.clamp(240, 2160) / 2) * 2;
+        c.fps = c.fps.clamp(10, 60);
+        c.saturacao = c.saturacao.clamp(0.0, 2.0);
+    }
+
+    /// Define a cor personalizada pela matiz (0..1), com saturação/brilho fixos de fundo.
+    pub fn set_hue(&mut self, h: f32) {
+        let (s, v) = (0.62f32, 0.42f32);
+        let h6 = (h.rem_euclid(1.0)) * 6.0;
+        let c = v * s;
+        let x = c * (1.0 - ((h6 % 2.0) - 1.0).abs());
+        let (r, g, b) = match h6 as i32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        let to = |f: f32| ((f + m) * 255.0).round() as u8;
+        self.cor = format!("#{:02x}{:02x}{:02x}", to(r), to(g), to(b));
+    }
+
+    pub fn hue(&self) -> f32 {
+        let [r, g, b] = self.custom_rgb().map(|v| v as f32 / 255.0);
+        let mx = r.max(g).max(b);
+        let mn = r.min(g).min(b);
+        let d = mx - mn;
+        if d < 1e-4 {
+            return 0.0;
+        }
+        let h = if mx == r { ((g - b) / d).rem_euclid(6.0) } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+        h / 6.0
+    }
+
+    pub fn custom_rgb(&self) -> [u8; 3] {
+        let h = self.cor.trim_start_matches('#');
+        let v = u32::from_str_radix(h, 16).unwrap_or(0x3b1d63);
+        [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+    }
+}
+
+pub struct ConfigFile {
+    pub path: PathBuf,
+    pub mtime: Option<SystemTime>,
+    pub error: Option<String>,
+}
+
+impl ConfigFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, mtime: None, error: None }
+    }
+
+    fn mtime_of(p: &Path) -> Option<SystemTime> {
+        std::fs::metadata(p).and_then(|m| m.modified()).ok()
+    }
+
+    /// Lê o arquivo (cria com os padrões se não existir).
+    pub fn load(&mut self) -> Config {
+        match std::fs::read_to_string(&self.path) {
+            Ok(s) => {
+                self.mtime = Self::mtime_of(&self.path);
+                match toml::from_str::<Config>(&s) {
+                    Ok(mut c) => {
+                        c.sanitize();
+                        self.error = None;
+                        c
+                    }
+                    Err(e) => {
+                        self.error = Some(format!("erro no olho.toml: {}", e.message()));
+                        Config::default()
+                    }
+                }
+            }
+            Err(_) => {
+                let c = Config::default();
+                self.save(&c);
+                c
+            }
+        }
+    }
+
+    /// Recarrega se o arquivo mudou. Devolve a nova config quando muda e é válida.
+    pub fn poll(&mut self) -> Option<Config> {
+        let m = Self::mtime_of(&self.path);
+        if m.is_none() || m == self.mtime {
+            return None;
+        }
+        let s = std::fs::read_to_string(&self.path).ok()?;
+        self.mtime = m;
+        match toml::from_str::<Config>(&s) {
+            Ok(mut c) => {
+                c.sanitize();
+                self.error = None;
+                Some(c)
+            }
+            Err(e) => {
+                self.error = Some(format!("erro no olho.toml: {}", e.message()));
+                None
+            }
+        }
+    }
+
+    pub fn save(&mut self, c: &Config) {
+        if let Ok(body) = toml::to_string_pretty(c) {
+            let _ = std::fs::write(&self.path, format!("{HEADER}{body}"));
+            self.mtime = Self::mtime_of(&self.path);
+        }
+    }
+}

@@ -1,0 +1,224 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod ceu;
+mod config;
+mod imgbg;
+mod nv12;
+mod pose;
+mod prop3d;
+mod render;
+mod ui;
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod afk;
+#[cfg(windows)]
+mod audio;
+#[cfg(windows)]
+mod input;
+#[cfg(windows)]
+mod vcam;
+
+#[cfg(windows)]
+fn main() {
+    app::run();
+}
+
+/// Fora do Windows: teste de desempenho e quadros de exemplo em PNG.
+#[cfg(not(windows))]
+fn main() {
+    use std::time::Instant;
+    let out = std::env::args().nth(1).unwrap_or_else(|| "/tmp/olho_bench".into());
+    if let Ok(f) = std::env::var("BASEFRAME") {
+        let mut cfg = config::Config::default();
+        cfg.fundo = std::env::var("BG").unwrap_or_else(|_| "roxo".into());
+        let mut r = render::Renderer::new(1280, 720, &cfg);
+        for _ in 0..20 { r.render(1.0 / 30.0, 0.0, false, &cfg); }
+        r.frame.save_png(&f).unwrap();
+        return;
+    }
+    std::fs::create_dir_all(&out).unwrap();
+    if std::env::var("POSE").is_ok() {
+        pose_test(&out);
+        return;
+    }
+    let mut cfg = config::Config::default();
+    let (w, h) = (cfg.camera.largura, cfg.camera.altura);
+    let conv = nv12::Converter::new("709", "limitada", 1.0);
+    let mut buf = vec![0u8; (w * h * 3 / 2) as usize];
+    let variants: Vec<(&str, bool, bool, bool)> = if std::env::var("PROF").is_ok() {
+        vec![("roxo", true, true, true), ("roxo", false, true, true), ("roxo", true, false, true), ("roxo", true, true, false), ("roxo", false, false, false)]
+    } else {
+        ["ceu", "galaxia", "hiperespaco", "nebulosa", "roxo", "verde"].iter().map(|f| (*f, true, true, true)).collect()
+    };
+    for (fundo, raios, contorno, faiscas) in variants {
+        cfg.fundo = fundo.into();
+        cfg.raios = raios;
+        cfg.contorno = contorno;
+        cfg.faiscas = faiscas;
+        let mut r = render::Renderer::new(w, h, &cfg);
+        let n = 150;
+        let (mut tr, mut tc) = (0.0f64, 0.0f64);
+        for i in 0..n {
+            // fala nos quadros 40..110
+            let talking = (40..110).contains(&i);
+            let lvl = if talking { 0.05 + 0.04 * ((i as f32) * 0.7).sin().abs() } else { 0.002 };
+            let t0 = Instant::now();
+            r.render(1.0 / 30.0, lvl, false, &cfg);
+            let t1 = Instant::now();
+            conv.convert(r.frame.data(), w as usize, h as usize, std::hint::black_box(&mut buf));
+            std::hint::black_box(&buf);
+            tc += t1.elapsed().as_secs_f64();
+            tr += (t1 - t0).as_secs_f64();
+            if i == 20 || i == 90 {
+                r.frame.save_png(format!("{out}/{fundo}_{i}.png")).unwrap();
+            }
+        }
+        println!("{fundo:12} r{} c{} f{} desenho", raios as u8, contorno as u8, faiscas as u8, ); println!("   desenho {:.2} ms/quadro | nv12 {:.2} ms/quadro", tr * 1000.0 / n as f64, tc * 1000.0 / n as f64);
+    }
+
+    if let Ok(f) = std::env::var("BASEFRAME") {
+        let mut cfg = config::Config::default();
+        cfg.fundo = std::env::var("BG").unwrap_or_else(|_| "roxo".into());
+        cfg.raios = false;
+        let mut r = render::Renderer::new(1280, 720, &cfg);
+        for _ in 0..20 { r.render(1.0 / 30.0, 0.0, false, &cfg); }
+        r.frame.save_png(&f).unwrap();
+        return;
+    }
+
+    // ---- estilos de reação: 3 quadros de cada (parado, falando, falando alto)
+    if std::env::var("STYLES").is_ok() {
+        for st in ["padrao", "pulsar", "tremer", "quicar", "girar", "flutuar", "olhar"] {
+            let mut cfg = config::Config::default();
+            cfg.fundo = "roxo".into();
+            cfg.reacao = st.into();
+            let mut r = render::Renderer::new(640, 360, &cfg);
+            for i in 0..120 {
+                // padrão de fala: rajadas de sílabas, pausa no meio
+                let tt = i as f32 / 30.0;
+                let speaking = (0.6..1.9).contains(&tt) || (2.4..3.8).contains(&tt);
+                let lvl = if speaking { 0.02 + 0.07 * (tt * 11.0).sin().abs() * (0.6 + 0.4 * (tt * 3.1).sin().abs()) } else { 0.0 };
+                r.render(1.0 / 30.0, lvl, false, &cfg);
+                r.frame.save_png(format!("{out}/st_{st}_{i:03}.png")).unwrap();
+            }
+        }
+        return;
+    }
+
+    // ---- fundos de imagem + menu
+    let dir = std::env::var("IMG_DIR").unwrap_or_else(|_| "/tmp/fundos".into());
+    let imgs = imgbg::list(std::path::Path::new(&dir));
+    let mut fundos: Vec<(String, String)> = vec![("galaxia".into(), "Galáxia".into())];
+    for (n, _) in &imgs {
+        fundos.push((format!("img:{n}"), format!("Imagem: {n}")));
+    }
+    let mut cfg = config::Config::default();
+    let mut ui = ui::Ui::new();
+    let mics = vec!["Microfone (Wave Link Stream)".to_string(), "Microfone (Realtek)".to_string()];
+    for (name, _) in imgs.iter().take(6) {
+        cfg.fundo = format!("img:{name}");
+        let mut r = render::Renderer::new(w, h, &cfg);
+        r.images = imgs.clone();
+        let n = 90;
+        let tl = Instant::now();
+        r.render(1.0 / 30.0, 0.0, false, &cfg);
+        let load = tl.elapsed().as_secs_f64() * 1000.0;
+        let mut res = vec![];
+        for (mv, gr) in [(true, true), (false, true), (true, false), (false, false)] {
+            cfg.imagem_movimento = mv;
+            cfg.imagem_granulado = gr;
+            let t0 = Instant::now();
+            for i in 0..n {
+                let lvl = if (30..70).contains(&i) { 0.06 } else { 0.002 };
+                r.render(1.0 / 30.0, lvl, false, &cfg);
+            }
+            res.push(format!("mov{} gran{}: {:.2}", mv as u8, gr as u8, t0.elapsed().as_secs_f64() * 1000.0 / n as f64));
+        }
+        cfg.imagem_movimento = true;
+        cfg.imagem_granulado = true;
+        r.render(1.0 / 30.0, 0.05, false, &cfg);
+        println!("img:{name:10} carga {load:.0} ms | {} ms/quadro | erro={:?}", res.join(" | "), r.img_error);
+        r.frame.save_png(format!("{out}/img_{name}.png")).unwrap();
+        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.42, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None };
+        let t1 = Instant::now();
+        let _ = ui.frame(ui::Input { x: 800.0, y: 300.0, ..Default::default() }, &r.frame, &mut cfg, &st);
+        println!("   menu {:.2} ms", t1.elapsed().as_secs_f64() * 1000.0);
+        ui.pix.save_png(format!("{out}/ui_{name}.png")).unwrap();
+    }
+    cfg.fundo = "galaxia".into();
+    let mut r = render::Renderer::new(w, h, &cfg);
+    for _ in 0..30 { r.render(1.0 / 30.0, 0.05, false, &cfg); }
+    let st = ui::Status { cam: "em uso — desligue a câmera virtual do OBS", cam_ok: false, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.2, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None };
+    let _ = ui.frame(ui::Input { x: 900.0, y: 140.0, ..Default::default() }, &r.frame, &mut cfg, &st);
+    ui.pix.save_png(format!("{out}/ui_galaxia.png")).unwrap();
+}
+
+/// Quadros de teste das poses com entradas simuladas.
+#[cfg(not(windows))]
+fn pose_test(out: &str) {
+    use pose::*;
+    use std::time::Instant;
+    let mut cfg = config::Config::default();
+    cfg.fundo = std::env::var("BG").unwrap_or_else(|_| "roxo".into());
+    cfg.raios = false;
+    if let Ok(v) = std::env::var("INCL") { let v: f32 = v.parse().unwrap(); cfg.controle.inclinacao = v; cfg.teclado.inclinacao = v; }
+    if let Ok(v) = std::env::var("GIRO") { let v: f32 = v.parse().unwrap(); cfg.controle.giro = v; cfg.teclado.giro = v; }
+    if let Ok(v) = std::env::var("TAM") { let v: f32 = v.parse().unwrap(); cfg.controle.tamanho = v; cfg.teclado.tamanho = v; }
+    if std::env::var("TODAS").is_ok() { cfg.teclas = "todas".into(); }
+    let mut r = render::Renderer::new(1280, 720, &cfg);
+    let cases: Vec<(&str, &str, InputState)> = vec![
+        ("c_parado", "controle", InputState { pad: Pad { connected: true, ..Default::default() }, ..Default::default() }),
+        ("c_A_rt", "controle", InputState { pad: Pad { connected: true, buttons: PAD_A, rt: 1.0, lx: -0.8, ly: 0.6, ..Default::default() }, ..Default::default() }),
+        ("c_Y_dpad", "controle", InputState { pad: Pad { connected: true, buttons: PAD_Y | PAD_LEFT | PAD_LB, lt: 0.6, ..Default::default() }, ..Default::default() }),
+        ("c_rstick", "controle", InputState { pad: Pad { connected: true, rx: 0.9, ry: -0.4, ..Default::default() }, ..Default::default() }),
+        ("k_parado", "teclado", InputState::default()),
+        ("k_wasd", "teclado", InputState { keys: vec![0x11, 0x1E, 0x39], mouse_btn: 1, mouse_dx: 300.0, ..Default::default() }),
+        ("k_shift_e", "teclado", InputState { keys: vec![0x2A, 0x12, 0x20], mouse_btn: 2, ..Default::default() }),
+        ("k_direita", "teclado", InputState { keys: vec![0x24, 0x26], ..Default::default() }),
+        ("k_setas", "teclado", InputState { keys: vec![0x11, 0xE04D, 0xE048], ..Default::default() }),
+        ("k_numeros", "teclado", InputState { keys: vec![0x0A, 0x3B], ..Default::default() }),
+    ];
+    for (name, pose, inp) in cases {
+        cfg.pose = pose.into();
+        r.input = inp;
+        let mut tot = 0.0;
+        for i in 0..40 {
+            let t0 = Instant::now();
+            r.render(1.0 / 30.0, 0.0, false, &cfg);
+            if i >= 30 { tot += t0.elapsed().as_secs_f64(); }
+            if i == 0 { r.input.mouse_dx = 0.0; r.input.mouse_dy = 0.0; }
+        }
+        println!("{name:12} quadro {:.2} ms | pose {:.2} ms (render 3D na última mudança)", tot * 100.0, r.pose.ms);
+        r.frame.save_png(format!("{out}/{name}.png")).unwrap();
+    }
+    cfg.pose = "teclado".into();
+    r.input = InputState::default();
+    r.wave();
+    for i in 0..60 {
+        r.render(1.0 / 30.0, 0.3, false, &cfg);
+        if [12, 20, 28, 36].contains(&i) { r.frame.save_png(format!("{out}/tchau_{i}.png")).unwrap(); }
+    }
+    cfg.pose = "controle".into();
+    r.input = InputState::default();
+    r.afk = true;
+    for i in 0..120 {
+        r.render(1.0 / 30.0, 0.5, false, &cfg);
+        if i == 8 { r.frame.save_png(format!("{out}/afk_caindo.png")).unwrap(); }
+    }
+    r.frame.save_png(format!("{out}/afk.png")).unwrap();
+    r.afk = false;
+    // menu: as duas abas
+    let mics = vec!["Microfone (Wave Link Stream)".to_string()];
+    let fundos = vec![("roxo".to_string(), "Roxo liso".to_string())];
+    let mut ui = ui::Ui::new();
+    for (tab, pose) in [(0u8, "controle"), (1, "controle"), (1, "auto"), (2, "controle")] {
+        cfg.pose = pose.into();
+        ui.tab = tab;
+        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Mic", mic_ok: true, meter: 0.3, ms: 4.1, note: None, mics: &mics, fundos: &fundos, pad: Some(true), raw_ok: true, pose_ms: 3.2, afk: tab == 2, afk_key: "Ctrl + F8", capturing: None, wave_key: "F9", hotkey_ok: true, afk_msg: Some("Mutado: Microfone (Wave:3)") };
+        let _ = ui.frame(ui::Input { x: 900.0, y: 200.0, ..Default::default() }, &r.frame, &mut cfg, &st);
+        ui.pix.save_png(format!("{out}/ui_{tab}_{pose}.png")).unwrap();
+    }
+    println!("{}", toml::to_string_pretty(&cfg).unwrap());
+}

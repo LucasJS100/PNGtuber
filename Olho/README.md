@@ -1,0 +1,95 @@
+# Olho Estelar
+
+PNGtuber leve escrito em Rust: uma estrela com um olho, envolta num manto escuro, que reage à sua voz e aparece como **webcam virtual** em qualquer programa de live (TikTok LIVE Studio, OBS, Discord…).
+
+Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual do OBS.
+
+## Recursos
+
+- **Reage à voz** com 7 estilos (padrão, pulsar, tremer, quicar, girar, flutuar, olhar) e intensidade ajustável.
+- **Webcam virtual**: escreve direto no driver *OBS Virtual Camera* (o OBS não precisa estar aberto).
+- **Fundos**: galáxia, hiperespaço, nebulosa, céu com nuvens, cores lisas e 12 espaços liminares feitos no Blender. Imagens próprias na pasta `fundos/` também viram fundo (ampliadas automaticamente).
+- **Poses com acessório 3D**, renderizadas pelo próprio app em tempo real:
+  - **Controle** (estilo 8BitDo, lilás): botões, gatilhos, direcional e analógicos seguem o seu controle de verdade (XInput); os polegares vão até o botão apertado.
+  - **Teclado Ajazz AK820 Pro + mouse**: as teclas afundam e acendem, as duas mãos digitam e a mão direita vai do mouse ao teclado quando precisa.
+  - **Automático**: troca sozinho para o que você usou por último.
+  - Tamanho, inclinação, giro e posição ajustáveis.
+- **AFK**: olho fecha, o acessório cai, aparecem "Zzz" e o microfone é mutado no Windows (desmuta ao voltar).
+- **Tchau**: uma mãozinha lisa e brilhante acena ao lado da estrela.
+- **Teclas de atalho globais** para AFK e tchau (funcionam com o jogo em foco).
+- Menu completo no próprio app; as configurações ficam em `olho.toml` e são recarregadas na hora.
+
+## Como usar
+
+1. Instale o [OBS Studio](https://obsproject.com/) uma vez (só para ter o driver *OBS Virtual Camera*).
+2. Abra `Olho Estelar.exe`.
+3. No programa da live, escolha a câmera **OBS Virtual Camera** (1280×720, 30 FPS).
+4. Ajuste tudo pelo menu: abas **Ajustes**, **Poses** e **Ações**.
+
+### Privacidade
+
+- Para animar as poses, o app lê teclado, mouse e controle **somente enquanto uma pose está ligada**. Nada é gravado ou enviado: só o estado do momento fica na memória.
+- No modo de teclas **"Só as de jogo"** (padrão), só as teclas de jogo do lado esquerdo acendem; nas outras as mãos fingem digitar sem mostrar a tecla, então ninguém consegue ler o que você escreve no chat.
+
+## Compilar
+
+Requer [Rust](https://rustup.rs/) (edição 2024, Rust 1.85 ou mais novo).
+
+No Windows:
+
+```powershell
+cargo build --release
+# o programa fica em target\release\olho-estelar.exe
+```
+
+Para o ícone ser embutido no `.exe`, compile num *Developer PowerShell for VS* (que tem o `rc.exe`); sem ele o app funciona igual, só sem ícone.
+
+Do Linux para Windows (MinGW):
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+RUSTFLAGS="-C link-args=-static -static-libgcc" \
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+No Linux o binário roda em modo de teste: gera quadros PNG em vez de abrir a janela (`POSE=1 cargo run --release -- /tmp/saida`).
+
+## Estrutura
+
+```
+src/
+  main.rs     entrada e modos de teste
+  app.rs      janela, laço principal, AFK, teclas de atalho
+  render.rs   desenho do personagem, fundos, reações, Zzz
+  ui.rs       menu (abas Ajustes, Poses, Ações)
+  config.rs   olho.toml
+  audio.rs    microfone (WASAPI)
+  vcam.rs     webcam virtual (memória compartilhada do OBS Virtual Camera)
+  nv12.rs     conversão de cor BT.709
+  imgbg.rs    fundos a partir de imagens
+  ceu.rs      fundo "Céu com nuvens"
+  prop3d.rs   mini renderizador 3D em software (z-buffer, superamostragem, brilho)
+  pose.rs     controle, teclado, mouse, mãos e o tchau
+  input.rs    Raw Input (teclado/mouse) e XInput (controle)
+  afk.rs      tecla global, mudo do microfone
+assets/       arte do personagem, ícone, fontes e modelos 3D (.op3d)
+blender/      scripts do Blender que geram os modelos 3D e os fundos liminares
+fundos/       imagens de fundo usadas pelo app
+```
+
+### Regerar os modelos 3D
+
+Os modelos do controle e do teclado são exportados do Blender (4.x) para `assets/props/`:
+
+```bash
+cd blender
+EXPORT=1 blender -b --python props_controle3.py -- ../assets/props/controle.op3d
+EXPORT=1 blender -b --python props_teclado3.py  -- ../assets/props/teclado.op3d
+```
+
+Os fundos liminares: `blender -b --python backrooms.py -- saida.png` (e os outros scripts), depois `python post.py saida.png final.jpg`.
+
+## Créditos
+
+- Fonte Poppins (Indian Type Foundry), licença SIL Open Font License 1.1 — veja `assets/FONTES.md`.
