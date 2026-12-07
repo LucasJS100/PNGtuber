@@ -575,6 +575,12 @@ impl Ui {
             self.text(l, x0, *y + 10.0, 12, false, MUTED, full);
             *y += 18.0;
         }
+        *y += 6.0;
+        self.header("Janela", y);
+        ch |= self.toggle("Ao fechar, fica na bandeja", &mut cfg.bandeja, x0, *y, full);
+        *y += 32.0;
+        ch |= self.toggle("Abrir junto com o Windows", &mut cfg.iniciar_com_windows, x0, *y, full);
+        *y += 32.0;
         ch
     }
 

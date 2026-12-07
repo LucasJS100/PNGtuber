@@ -17,6 +17,7 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 - **AFK**: olho fecha, o acessório cai, aparecem "Zzz" e o microfone é mutado no Windows (desmuta ao voltar).
 - **Tchau**: uma mãozinha lisa e brilhante acena ao lado da estrela.
 - **Teclas de atalho globais** para AFK e tchau (funcionam com o jogo em foco).
+- **Fica na bandeja**: fechar a janela deixa o app (e a webcam) rodando no ícone perto do relógio; clique para abrir, botão direito para AFK, tchau ou sair. Também pode abrir junto com o Windows, já escondido na bandeja.
 - Menu completo no próprio app; as configurações ficam em `olho.toml` e são recarregadas na hora.
 
 ## Como usar
@@ -73,6 +74,7 @@ src/
   pose.rs     controle, teclado, mouse, mãos e o tchau
   input.rs    Raw Input (teclado/mouse) e XInput (controle)
   afk.rs      tecla global, mudo do microfone
+  tray.rs     ícone na área de notificação (bandeja)
 assets/       arte do personagem, ícone, fontes e modelos 3D (.op3d)
 blender/      scripts do Blender que geram os modelos 3D e os fundos liminares
 fundos/       imagens de fundo usadas pelo app

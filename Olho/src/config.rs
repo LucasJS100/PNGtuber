@@ -49,6 +49,10 @@ pub struct Config {
     /// tecla do tchau (aceno) — mesmo formato da do AFK
     pub tchau_tecla: u32,
     pub tchau_mods: u32,
+    /// fechar a janela deixa o app rodando no ícone perto do relógio
+    pub bandeja: bool,
+    /// abrir junto com o Windows, já escondido na bandeja
+    pub iniciar_com_windows: bool,
     pub camera: Camera,
 }
 
@@ -128,6 +132,8 @@ impl Default for Config {
             afk_mutar: true,
             tchau_tecla: 0,
             tchau_mods: 0,
+            bandeja: true,
+            iniciar_com_windows: false,
             camera: Camera::default(),
         }
     }

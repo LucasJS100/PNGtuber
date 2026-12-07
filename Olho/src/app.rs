@@ -62,6 +62,25 @@ fn set_window_icon(hwnd: *mut std::ffi::c_void) {
     }
 }
 
+/// Abre a janela de prévia + menu.
+fn open_window() -> Option<Window> {
+    let mut wn = Window::new("Olho Estelar", ui::WIN_W, ui::WIN_H, WindowOptions::default()).ok()?;
+    wn.set_target_fps(0);
+    set_window_icon(wn.get_window_handle());
+    Some(wn)
+}
+
+/// Traz a janela para a frente (e tira de minimizada).
+fn bring_to_front(hwnd: *mut std::ffi::c_void) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+    unsafe {
+        if IsIconic(hwnd as _) != 0 {
+            ShowWindow(hwnd as _, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd as _);
+    }
+}
+
 fn log(msg: &str) {
     use std::io::Write;
     let p = exe_dir().join("olho.log");
@@ -84,7 +103,10 @@ fn fundos_list(images: &[(String, std::path::PathBuf)]) -> Vec<(String, String)>
 
 pub fn run() {
     if !single_instance() {
-        message_box("O Olho Estelar já está aberto.");
+        // já está rodando (talvez escondido na bandeja): mostra a janela dele
+        if !crate::tray::wake_existing() {
+            message_box("O Olho Estelar já está aberto.");
+        }
         return;
     }
     unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
@@ -118,11 +140,18 @@ pub fn run() {
     // janela com prévia + menu
     let mut ui = if cfg.camera.previa { Some(Ui::new()) } else { None };
     let mut buf = vec![0u32; ui::WIN_W * ui::WIN_H];
-    let mut win = if cfg.camera.previa { Window::new("Olho Estelar", ui::WIN_W, ui::WIN_H, WindowOptions::default()).ok() } else { None };
-    if let Some(wn) = win.as_mut() {
-        wn.set_target_fps(0);
-        set_window_icon(wn.get_window_handle());
+    // aberto pelo Windows na inicialização: começa só na bandeja
+    let start_hidden = std::env::args().any(|a| a == "--bandeja");
+    let mut win = if cfg.camera.previa && !start_hidden { open_window() } else { None };
+    if start_hidden && ui.is_none() {
+        ui = Some(Ui::new());
     }
+    // mantém o registro de "iniciar com o Windows" apontando para este .exe
+    let mut autostart = cfg.iniciar_com_windows;
+    crate::tray::set_autostart(autostart);
+    // ícone na área de notificação (fechar a janela deixa o app rodando lá)
+    crate::tray::start();
+    let mut tray_told = false;
 
     log(&format!("início: {w}x{h} @ {fps} fps, fundo {}, microfones: {:?}, imagens: {}", cfg.fundo, mics, renderer.images.len()));
     let test_secs: Option<f32> = std::env::var("OLHO_TEST_SECS").ok().and_then(|v| v.parse().ok());
@@ -234,6 +263,50 @@ pub fn run() {
                 renderer.images = l;
                 renderer.retry_images();
                 fundos = fundos_list(&renderer.images);
+            }
+        }
+
+        // ---- ícone da bandeja e janela fechada
+        if crate::tray::take_quit() {
+            break;
+        }
+        if crate::tray::take_open() {
+            match win.as_ref() {
+                Some(wn) => bring_to_front(wn.get_window_handle()),
+                None => {
+                    win = open_window();
+                    if ui.is_none() {
+                        ui = Some(Ui::new());
+                    }
+                    last_ui = Instant::now() - Duration::from_secs(1);
+                }
+            }
+        }
+        if crate::tray::take_afk() {
+            toggle_afk = true;
+        }
+        if crate::tray::take_wave() {
+            renderer.wave();
+        }
+        crate::tray::set_afk(afk);
+        if cfg.iniciar_com_windows != autostart {
+            autostart = cfg.iniciar_com_windows;
+            let ok = crate::tray::set_autostart(autostart);
+            log(&format!("iniciar com o Windows: {} ({})", if autostart { "ligado" } else { "desligado" }, if ok { "ok" } else { "falhou" }));
+        }
+        if win.as_ref().map(|wn| !wn.is_open()).unwrap_or(false) {
+            if cfg.bandeja {
+                win = None;
+                log("janela fechada: continua rodando na bandeja");
+                if dirty_since.take().is_some() {
+                    file.save(&cfg);
+                }
+                if !tray_told {
+                    tray_told = true;
+                    crate::tray::notify("O Olho Estelar continua ligado", "A webcam segue funcionando. Clique no ícone aqui para abrir de novo ou com o botão direito para sair.");
+                }
+            } else {
+                break;
             }
         }
 
@@ -479,6 +552,7 @@ pub fn run() {
     }
     crate::afk::set_hotkey(0, 0, 0);
     crate::afk::set_hotkey(1, 0, 0);
+    crate::tray::remove();
     drop(cam);
     drop(mic);
     unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };

@@ -14,6 +14,8 @@ mod app;
 #[cfg(windows)]
 mod afk;
 #[cfg(windows)]
+mod tray;
+#[cfg(windows)]
 mod audio;
 #[cfg(windows)]
 mod input;
