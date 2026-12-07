@@ -7,7 +7,7 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 ## Recursos
 
 - **Reage à voz** com 7 estilos (padrão, pulsar, tremer, quicar, girar, flutuar, olhar) e intensidade ajustável.
-- **Webcam virtual**: escreve direto no driver *OBS Virtual Camera* (o OBS não precisa estar aberto).
+- **Webcam virtual**: escreve direto no driver *OBS Virtual Camera* (o OBS não precisa estar aberto); tamanho ajustável pelo menu (horizontal, vertical, quadrado ou personalizado) e 30/60 FPS.
 - **Fundos**: galáxia, hiperespaço, nebulosa, céu com nuvens, cores lisas e 12 espaços liminares feitos no Blender. Imagens próprias na pasta `fundos/` também viram fundo (ampliadas automaticamente).
 - **Poses com acessório 3D**, renderizadas pelo próprio app em tempo real:
   - **Controle** (estilo 8BitDo, lilás): botões, gatilhos, direcional e analógicos seguem o seu controle de verdade (XInput); os polegares vão até o botão apertado.
@@ -24,8 +24,8 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 
 1. Instale o [OBS Studio](https://obsproject.com/) uma vez (só para ter o driver *OBS Virtual Camera*).
 2. Abra `Olho Estelar.exe`.
-3. No programa da live, escolha a câmera **OBS Virtual Camera** (1280×720, 30 FPS).
-4. Ajuste tudo pelo menu: abas **Ajustes**, **Poses** e **Ações**.
+3. No programa da live, escolha a câmera **OBS Virtual Camera** (por padrão 1280×720, 30 FPS; mude na aba **Câmera**).
+4. Ajuste tudo pelo menu: abas **Ajustes**, **Poses**, **Ações** e **Câmera**.
 
 ### Privacidade
 
@@ -63,7 +63,7 @@ src/
   main.rs     entrada e modos de teste
   app.rs      janela, laço principal, AFK, teclas de atalho
   render.rs   desenho do personagem, fundos, reações, Zzz
-  ui.rs       menu (abas Ajustes, Poses, Ações)
+  ui.rs       menu (abas Ajustes, Poses, Ações, Câmera)
   config.rs   olho.toml
   audio.rs    microfone (WASAPI)
   vcam.rs     webcam virtual (memória compartilhada do OBS Virtual Camera)

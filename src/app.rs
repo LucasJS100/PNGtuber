@@ -116,13 +116,14 @@ pub fn run() {
     let _ = std::fs::create_dir_all(&img_dir);
     let mut file = ConfigFile::new(dir.join("olho.toml"));
     let mut cfg: Config = file.load();
-    let (w, h, fps) = (cfg.camera.largura, cfg.camera.altura, cfg.camera.fps);
-    let frame_dur = Duration::from_secs_f64(1.0 / fps as f64);
+    let (mut w, mut h, mut fps) = (cfg.camera.largura, cfg.camera.altura, cfg.camera.fps);
+    let mut frame_dur = Duration::from_secs_f64(1.0 / fps as f64);
 
     let mut renderer = Renderer::new(w, h, &cfg);
     renderer.images = crate::imgbg::list(&img_dir);
     let mut fundos = fundos_list(&renderer.images);
     let mut conv = Converter::new(&cfg.camera.matriz, &cfg.camera.faixa, cfg.camera.saturacao);
+    let mut conv_key = (cfg.camera.matriz.clone(), cfg.camera.faixa.clone(), cfg.camera.saturacao);
     let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
 
     let mut cam: Option<VirtualCam> = None;
@@ -164,7 +165,8 @@ pub fn run() {
     let mut last_ui = Instant::now() - Duration::from_secs(1);
     let mut dirty_since: Option<Instant> = None;
     let mut render_ms = 0.0f32;
-    let mut size_note = false;
+    // troca de tamanho/FPS da câmera: espera os valores pararem de mudar um instante
+    let mut size_pending: Option<Instant> = None;
     let mut was_down = false;
     let mut pressed_latch = false;
     let mut fake_ui = false;
@@ -247,9 +249,6 @@ pub fn run() {
         if now - last_poll > Duration::from_millis(500) {
             last_poll = now;
             if let Some(c) = file.poll() {
-                if c.camera.largura != w || c.camera.altura != h || c.camera.fps != fps {
-                    size_note = true;
-                }
                 if c.camera.matriz != cfg.camera.matriz || c.camera.faixa != cfg.camera.faixa || c.camera.saturacao != cfg.camera.saturacao {
                     conv = Converter::new(&c.camera.matriz, &c.camera.faixa, c.camera.saturacao);
                 }
@@ -422,6 +421,33 @@ pub fn run() {
             }
         }
 
+        // ---- ajuste de cor mudou (pelo menu ou pelo arquivo)
+        if conv_key.0 != cfg.camera.matriz || conv_key.1 != cfg.camera.faixa || conv_key.2 != cfg.camera.saturacao {
+            conv_key = (cfg.camera.matriz.clone(), cfg.camera.faixa.clone(), cfg.camera.saturacao);
+            conv = Converter::new(&conv_key.0, &conv_key.1, conv_key.2);
+        }
+
+        // ---- tamanho/FPS da câmera mudou: refaz o desenho e reabre a câmera virtual
+        let want = (cfg.camera.largura, cfg.camera.altura, cfg.camera.fps);
+        if want != (w, h, fps) {
+            let t0 = *size_pending.get_or_insert(now);
+            if now - t0 > Duration::from_millis(600) {
+                size_pending = None;
+                (w, h, fps) = want;
+                frame_dur = Duration::from_secs_f64(1.0 / fps as f64);
+                next = now;
+                renderer = Renderer::new(w, h, &cfg);
+                renderer.afk = afk;
+                renderer.images = crate::imgbg::list(&img_dir);
+                nv12 = vec![0u8; (w * h * 3 / 2) as usize];
+                cam = None; // fecha a câmera virtual e abre de novo já no tamanho novo
+                cam_retry = now;
+                log(&format!("câmera: novo tamanho {w}x{h} @ {fps} fps"));
+            }
+        } else {
+            size_pending = None;
+        }
+
         // ---- desenha + envia
         let r0 = Instant::now();
         let level = f32::from_bits(rms.load(Ordering::Relaxed));
@@ -442,8 +468,8 @@ pub fn run() {
                     Some(e.clone())
                 } else if let Some(e) = &renderer.img_error {
                     Some(format!("Fundo de imagem: {e}"))
-                } else if size_note {
-                    Some("Reabra o app para mudar a resolução/FPS.".to_string())
+                } else if size_pending.is_some() {
+                    Some("Mudando o tamanho da câmera...".to_string())
                 } else {
                     None
                 };

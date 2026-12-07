@@ -392,8 +392,8 @@ impl Ui {
         // ---- painel de ajustes
         self.rect(PANEL_X, 16.0, PANEL_W, WIN_H as f32 - 32.0, 12.0, c(CARD, 1.0));
         // abas
-        let tw = (PANEL_W - 28.0) / 3.0;
-        for (i, name) in ["Ajustes", "Poses", "Ações"].iter().enumerate() {
+        let tw = (PANEL_W - 28.0) / 4.0;
+        for (i, name) in ["Ajustes", "Poses", "Ações", "Câmera"].iter().enumerate() {
             let x = PANEL_X + 14.0 + i as f32 * tw;
             let sel = self.tab == i as u8;
             let hover = self.inside(x, 26.0, tw - 4.0, 30.0);
@@ -408,7 +408,8 @@ impl Ui {
         let ch = match self.tab {
             0 => self.panel_main(cfg, st, &mut act, &mut y),
             1 => self.panel_poses(cfg, st, &mut y),
-            _ => self.panel_afk(cfg, st, &mut act, &mut y),
+            2 => self.panel_afk(cfg, st, &mut act, &mut y),
+            _ => self.panel_camera(cfg, st, &mut y),
         };
         if ch {
             cfg.sanitize();
@@ -526,6 +527,84 @@ impl Ui {
 
         *yref = y;
         let _ = act;
+        ch
+    }
+
+    fn panel_camera(&mut self, cfg: &mut Config, st: &Status, y: &mut f32) -> bool {
+        let mut ch = false;
+        let x0 = PANEL_X + 14.0;
+        let full = PANEL_W - 28.0;
+        self.header("Tamanho da câmera", y);
+        const FORMATOS: [(u32, u32, &str); 7] = [
+            (1280, 720, "Horizontal HD"),
+            (1920, 1080, "Horizontal Full HD"),
+            (854, 480, "Horizontal leve"),
+            (720, 1280, "Vertical HD"),
+            (1080, 1920, "Vertical Full HD"),
+            (720, 720, "Quadrado"),
+            (1080, 1080, "Quadrado Full HD"),
+        ];
+        let c = &cfg.camera;
+        let cur = FORMATOS.iter().position(|f| f.0 == c.largura && f.1 == c.altura);
+        let label = match cur {
+            Some(i) => FORMATOS[i].2.to_string(),
+            None => "Personalizado".to_string(),
+        };
+        let d = self.selector("Formato", &label, y);
+        if d != 0 {
+            let i = match cur {
+                Some(i) => (i as i32 + d).rem_euclid(FORMATOS.len() as i32) as usize,
+                None => 0,
+            };
+            cfg.camera.largura = FORMATOS[i].0;
+            cfg.camera.altura = FORMATOS[i].1;
+            ch = true;
+        }
+        let px = |v: f32| format!("{} px", (v / 8.0).round() as u32 * 8);
+        let mut lw = cfg.camera.largura as f32;
+        if self.slider("Largura", &mut lw, 320.0, 1920.0, &px, y) {
+            cfg.camera.largura = ((lw / 8.0).round() as u32 * 8).clamp(320, 1920);
+            ch = true;
+        }
+        let mut lh = cfg.camera.altura as f32;
+        if self.slider("Altura", &mut lh, 320.0, 1920.0, &px, y) {
+            cfg.camera.altura = ((lh / 8.0).round() as u32 * 8).clamp(320, 1920);
+            ch = true;
+        }
+        let fl = format!("{} FPS", cfg.camera.fps);
+        if self.selector("Quadros", &fl, y) != 0 {
+            cfg.camera.fps = if cfg.camera.fps >= 60 { 30 } else { 60 };
+            ch = true;
+        }
+        for l in [
+            "Depois de mudar, desligue e ligue a",
+            "câmera no programa da live.",
+            "Maior e 60 FPS pesam mais no PC.",
+        ] {
+            self.text(l, x0, *y + 10.0, 12, false, MUTED, full);
+            *y += 18.0;
+        }
+        self.text(&format!("Agora: {}", st.cam), x0, *y + 12.0, 12, false, if st.cam_ok { OK } else { WARN }, full);
+        *y += 30.0;
+
+        self.header("Cor da imagem", y);
+        let fx = if cfg.camera.faixa == "completa" { "Completa (0-255)" } else { "Limitada (16-235)" };
+        if self.selector("Faixa", fx, y) != 0 {
+            cfg.camera.faixa = if cfg.camera.faixa == "completa" { "limitada".into() } else { "completa".into() };
+            ch = true;
+        }
+        let mx = if cfg.camera.matriz == "601" { "BT.601" } else { "BT.709" };
+        if self.selector("Matriz", mx, y) != 0 {
+            cfg.camera.matriz = if cfg.camera.matriz == "601" { "709".into() } else { "601".into() };
+            ch = true;
+        }
+        let pct = |v: f32| format!("{:.0}%", v * 100.0);
+        ch |= self.slider("Saturação", &mut cfg.camera.saturacao, 0.0, 2.0, &pct, y);
+        self.text("Cores lavadas ou fortes demais na live?", x0, *y + 10.0, 12, false, MUTED, full);
+        *y += 18.0;
+        self.text("Troque a Faixa.", x0, *y + 10.0, 12, false, MUTED, full);
+        *y += 20.0;
+        let _ = st;
         ch
     }
 

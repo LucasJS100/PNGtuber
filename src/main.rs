@@ -169,7 +169,8 @@ fn pose_test(out: &str) {
     if let Ok(v) = std::env::var("GIRO") { let v: f32 = v.parse().unwrap(); cfg.controle.giro = v; cfg.teclado.giro = v; }
     if let Ok(v) = std::env::var("TAM") { let v: f32 = v.parse().unwrap(); cfg.controle.tamanho = v; cfg.teclado.tamanho = v; }
     if std::env::var("TODAS").is_ok() { cfg.teclas = "todas".into(); }
-    let mut r = render::Renderer::new(1280, 720, &cfg);
+    let (tw, th) = (std::env::var("CW").ok().and_then(|v| v.parse().ok()).unwrap_or(1280u32), std::env::var("CH").ok().and_then(|v| v.parse().ok()).unwrap_or(720u32));
+    let mut r = render::Renderer::new(tw, th, &cfg);
     let cases: Vec<(&str, &str, InputState)> = vec![
         ("c_parado", "controle", InputState { pad: Pad { connected: true, ..Default::default() }, ..Default::default() }),
         ("c_A_rt", "controle", InputState { pad: Pad { connected: true, buttons: PAD_A, rt: 1.0, lx: -0.8, ly: 0.6, ..Default::default() }, ..Default::default() }),
@@ -215,7 +216,7 @@ fn pose_test(out: &str) {
     let mics = vec!["Microfone (Wave Link Stream)".to_string()];
     let fundos = vec![("roxo".to_string(), "Roxo liso".to_string())];
     let mut ui = ui::Ui::new();
-    for (tab, pose) in [(0u8, "controle"), (1, "controle"), (1, "auto"), (2, "controle")] {
+    for (tab, pose) in [(0u8, "controle"), (1, "controle"), (1, "auto"), (2, "controle"), (3, "controle")] {
         cfg.pose = pose.into();
         ui.tab = tab;
         let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Mic", mic_ok: true, meter: 0.3, ms: 4.1, note: None, mics: &mics, fundos: &fundos, pad: Some(true), raw_ok: true, pose_ms: 3.2, afk: tab == 2, afk_key: "Ctrl + F8", capturing: None, wave_key: "F9", hotkey_ok: true, afk_msg: Some("Mutado: Microfone (Wave:3)") };

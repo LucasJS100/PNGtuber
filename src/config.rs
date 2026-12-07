@@ -163,7 +163,7 @@ const HEADER: &str = "\
 # zoom 0.5-4 | foco 0 (corpo) a 1 (cabeça) | mover_x / mover_y: -0.6 a 0.6
 # pose: nenhuma, controle, teclado ou auto | teclas: jogo (só as de jogo) ou todas
 # [controle] e [teclado]: tamanho 0.3-2.5, inclinacao 0-90, giro -180 a 180, altura e lado -1 a 1
-# camera.largura/altura/fps só valem ao reabrir o app
+# camera.largura/altura/fps: tamanho da webcam (dá para mudar pelo menu, aba Câmera)
 # camera.faixa: limitada ou completa | camera.matriz: 709 ou 601 (ajuste de cor)
 
 ";
