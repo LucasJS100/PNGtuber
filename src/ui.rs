@@ -52,6 +52,9 @@ pub struct Status<'a> {
     pub hotkey_ok: bool,
     /// microfone mutado / erro ao mutar
     pub afk_msg: Option<&'a str>,
+    /// presets salvos: (nome, está em uso)
+    pub presets: &'a [(String, bool)],
+    pub preset_msg: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -66,6 +69,9 @@ pub struct Actions {
     pub capture_key: Option<u8>,
     pub clear_key: Option<u8>,
     pub wave: bool,
+    pub preset_save: Option<String>,
+    pub preset_apply: Option<String>,
+    pub preset_delete: Option<String>,
 }
 
 struct Glyph {
@@ -88,6 +94,13 @@ pub struct Ui {
     hover_id: Option<u32>,
     /// aba do painel: 0 = ajustes, 1 = poses
     pub tab: u8,
+    /// letras digitadas desde o último quadro do menu (WM_CHAR)
+    pub chars: Vec<u32>,
+    name_buf: String,
+    name_focus: bool,
+    confirm_del: Option<String>,
+    preset_scroll: usize,
+    blink: u32,
 }
 
 fn c(rgb: [u8; 3], a: f32) -> Color {
@@ -125,6 +138,12 @@ impl Ui {
             input: Input::default(),
             hover_id: None,
             tab: 0,
+            chars: Vec::new(),
+            name_buf: String::new(),
+            name_focus: false,
+            confirm_del: None,
+            preset_scroll: 0,
+            blink: 0,
         }
     }
 
@@ -392,14 +411,14 @@ impl Ui {
         // ---- painel de ajustes
         self.rect(PANEL_X, 16.0, PANEL_W, WIN_H as f32 - 32.0, 12.0, c(CARD, 1.0));
         // abas
-        let tw = (PANEL_W - 28.0) / 4.0;
-        for (i, name) in ["Ajustes", "Poses", "Ações", "Câmera"].iter().enumerate() {
+        let tw = (PANEL_W - 28.0) / 5.0;
+        for (i, name) in ["Ajustes", "Poses", "Ações", "Câmera", "Presets"].iter().enumerate() {
             let x = PANEL_X + 14.0 + i as f32 * tw;
             let sel = self.tab == i as u8;
             let hover = self.inside(x, 26.0, tw - 4.0, 30.0);
             self.rect(x, 26.0, tw - 4.0, 30.0, 8.0, c(if sel { ACCENT } else if hover { TRACK } else { BG }, 1.0));
-            let w_ = self.text_w(name, 12, true).min(tw - 14.0);
-            self.text(name, x + (tw - 4.0 - w_) / 2.0, 46.0, 12, true, if sel { [0x1a, 0x10, 0x2a] } else { TEXT }, tw - 14.0);
+            let w_ = self.text_w(name, 11, true).min(tw - 8.0);
+            self.text(name, x + (tw - 4.0 - w_) / 2.0, 46.0, 11, true, if sel { [0x1a, 0x10, 0x2a] } else { TEXT }, tw - 8.0);
             if self.input.pressed && hover {
                 self.tab = i as u8;
             }
@@ -409,7 +428,8 @@ impl Ui {
             0 => self.panel_main(cfg, st, &mut act, &mut y),
             1 => self.panel_poses(cfg, st, &mut y),
             2 => self.panel_afk(cfg, st, &mut act, &mut y),
-            _ => self.panel_camera(cfg, st, &mut y),
+            3 => self.panel_camera(cfg, st, &mut y),
+            _ => self.panel_presets(st, &mut act, &mut y),
         };
         if ch {
             cfg.sanitize();
@@ -528,6 +548,129 @@ impl Ui {
         *yref = y;
         let _ = act;
         ch
+    }
+
+    /// O campo de nome do preset está recebendo digitação (o app não usa atalhos de tecla nessa hora).
+    pub fn typing(&self) -> bool {
+        self.name_focus && self.tab == 4
+    }
+
+    fn panel_presets(&mut self, st: &Status, act: &mut Actions, y: &mut f32) -> bool {
+        let x0 = PANEL_X + 14.0;
+        let full = PANEL_W - 28.0;
+        self.blink = self.blink.wrapping_add(1);
+        self.header("Salvar o visual atual", y);
+        // ---- campo de nome
+        let (fy, fh) = (*y, 34.0);
+        let hover = self.inside(x0, fy, full, fh);
+        if self.input.pressed {
+            self.name_focus = hover;
+        }
+        let mut submit = false;
+        if self.name_focus {
+            for ch in std::mem::take(&mut self.chars) {
+                match ch {
+                    8 => {
+                        self.name_buf.pop();
+                    }
+                    13 => submit = true,
+                    27 => self.name_focus = false,
+                    c if c >= 32 && c != 127 => {
+                        if let Some(c) = char::from_u32(c) {
+                            if self.name_buf.chars().count() < 32 {
+                                self.name_buf.push(c);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            self.chars.clear();
+        }
+        let border = if self.name_focus { ACCENT } else if hover { TRACK } else { CARD };
+        self.rect(x0, fy, full, fh, 8.0, c(border, 1.0));
+        self.rect(x0 + 2.0, fy + 2.0, full - 4.0, fh - 4.0, 7.0, c(BG, 1.0));
+        if self.name_buf.is_empty() && !self.name_focus {
+            self.text("Clique e digite um nome...", x0 + 12.0, fy + 22.0, 13, false, MUTED, full - 24.0);
+        } else {
+            let shown = self.name_buf.clone();
+            self.text(&shown, x0 + 12.0, fy + 22.0, 13, false, TEXT, full - 24.0);
+            if self.name_focus && (self.blink / 15) % 2 == 0 {
+                let tw = self.text_w(&shown, 13, false).min(full - 26.0);
+                self.rect(x0 + 13.0 + tw, fy + 9.0, 2.0, 17.0, 1.0, c(ACCENT, 1.0));
+            }
+        }
+        *y += fh + 8.0;
+        let name = crate::config::preset_name(&self.name_buf);
+        let exists = st.presets.iter().any(|p| p.0.eq_ignore_ascii_case(&name));
+        let label = if exists { "Atualizar preset" } else { "Salvar preset" };
+        if (self.button(label, x0, *y, full, 34.0, !name.is_empty()).0 || submit) && !name.is_empty() {
+            act.preset_save = Some(name);
+            self.name_buf.clear();
+            self.name_focus = false;
+        }
+        *y += 42.0;
+        for l in ["Guarda fundo, cores, reação, poses e câmera.", "Não mexe no mic nem nas teclas de atalho."] {
+            self.text(l, x0, *y + 10.0, 12, false, MUTED, full);
+            *y += 18.0;
+        }
+        if let Some(m) = st.preset_msg {
+            self.text(m, x0, *y + 12.0, 12, false, OK, full);
+            *y += 20.0;
+        }
+        *y += 8.0;
+
+        // ---- lista
+        self.header(&format!("Seus presets ({})", st.presets.len()), y);
+        if st.presets.is_empty() {
+            self.text("Nenhum preset salvo ainda.", x0, *y + 12.0, 13, false, MUTED, full);
+            return false;
+        }
+        let row_h = 40.0;
+        let bottom = 690.0;
+        let fit = (((bottom - *y) / row_h).floor() as usize).max(1);
+        let max_scroll = st.presets.len().saturating_sub(fit);
+        if self.inside(PANEL_X, *y, PANEL_W, bottom - *y) && self.input.wheel != 0.0 {
+            if self.input.wheel < 0.0 {
+                self.preset_scroll = (self.preset_scroll + 1).min(max_scroll);
+            } else {
+                self.preset_scroll = self.preset_scroll.saturating_sub(1);
+            }
+        }
+        self.preset_scroll = self.preset_scroll.min(max_scroll);
+        for (name, active) in st.presets.iter().skip(self.preset_scroll).take(fit) {
+            let ry = *y;
+            self.rect(x0, ry, full, row_h - 6.0, 8.0, c(if *active { TRACK } else { CARD }, 1.0));
+            let bw = 66.0;
+            let name_w = full - 2.0 * bw - 28.0;
+            self.text(name, x0 + 10.0, ry + 22.0, 13, true, TEXT, name_w);
+            if *active {
+                let tw = self.text_w(name, 13, true).min(name_w);
+                if tw + 50.0 < name_w {
+                    self.text("em uso", x0 + 18.0 + tw, ry + 22.0, 11, false, OK, 60.0);
+                }
+            }
+            let bx = x0 + full - 2.0 * bw - 10.0;
+            if self.button("Usar", bx, ry + 4.0, bw, row_h - 14.0, false).0 {
+                act.preset_apply = Some(name.clone());
+                self.confirm_del = None;
+            }
+            let confirming = self.confirm_del.as_deref() == Some(name.as_str());
+            if self.button(if confirming { "Certeza?" } else { "Apagar" }, bx + bw + 4.0, ry + 4.0, bw, row_h - 14.0, confirming).0 {
+                if confirming {
+                    act.preset_delete = Some(name.clone());
+                    self.confirm_del = None;
+                } else {
+                    self.confirm_del = Some(name.clone());
+                }
+            }
+            *y += row_h;
+        }
+        if max_scroll > 0 {
+            self.text(&format!("Role para ver mais ({}/{})", self.preset_scroll + fit.min(st.presets.len()), st.presets.len()), x0, *y + 12.0, 11, false, MUTED, full);
+        }
+        false
     }
 
     fn panel_camera(&mut self, cfg: &mut Config, st: &Status, y: &mut f32) -> bool {

@@ -302,3 +302,75 @@ impl ConfigFile {
         }
     }
 }
+
+// ---------------------------------------------------------------------- presets
+// Cada preset é um arquivo `presets/<nome>.toml` ao lado do .exe com a aparência salva.
+// Coisas do seu PC (microfone, teclas de atalho, bandeja, iniciar com o Windows) não entram:
+// ao usar um preset elas continuam como estão.
+
+/// Deixa o nome seguro para virar nome de arquivo (até 32 caracteres).
+pub fn preset_name(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')' | '!' | '+'))
+        .take(32)
+        .collect();
+    t.trim().to_string()
+}
+
+fn keep_local(p: &mut Config, cur: &Config) {
+    p.microfone = cur.microfone.clone();
+    p.afk_tecla = cur.afk_tecla;
+    p.afk_mods = cur.afk_mods;
+    p.tchau_tecla = cur.tchau_tecla;
+    p.tchau_mods = cur.tchau_mods;
+    p.afk_mutar = cur.afk_mutar;
+    p.bandeja = cur.bandeja;
+    p.iniciar_com_windows = cur.iniciar_com_windows;
+    p.camera.previa = cur.camera.previa;
+}
+
+/// Lista os presets (nome, configuração), em ordem alfabética.
+pub fn list_presets(dir: &Path) -> Vec<(String, Config)> {
+    let mut v: Vec<(String, Config)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension()?.to_str()? != "toml" {
+                return None;
+            }
+            let name = p.file_stem()?.to_str()?.to_string();
+            let txt = std::fs::read_to_string(&p).ok()?;
+            let mut c: Config = toml::from_str(&txt).ok()?;
+            c.sanitize();
+            Some((name, c))
+        })
+        .collect();
+    v.sort_by_key(|a| a.0.to_lowercase());
+    v
+}
+
+pub fn save_preset(dir: &Path, name: &str, cfg: &Config) -> Result<String, String> {
+    let name = preset_name(name);
+    if name.is_empty() {
+        return Err("Dê um nome para o preset.".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let txt = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{name}.toml")), format!("# preset do Olho Estelar: {name}\n{txt}")).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+/// A configuração do preset já com as coisas do seu PC mantidas.
+pub fn apply_preset(p: &Config, cur: &Config) -> Config {
+    let mut c = p.clone();
+    keep_local(&mut c, cur);
+    c.sanitize();
+    c
+}
+
+pub fn delete_preset(dir: &Path, name: &str) -> bool {
+    std::fs::remove_file(dir.join(format!("{name}.toml"))).is_ok()
+}

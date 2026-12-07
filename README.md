@@ -18,6 +18,7 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 - **Tchau**: uma mãozinha lisa e brilhante acena ao lado da estrela.
 - **Teclas de atalho globais** para AFK e tchau (funcionam com o jogo em foco).
 - **Fica na bandeja**: fechar a janela deixa o app (e a webcam) rodando no ícone perto do relógio; clique para abrir, botão direito para AFK, tchau ou sair. Também pode abrir junto com o Windows, já escondido na bandeja.
+- **Presets**: salve o visual atual com um nome (fundo, cores, reação, poses, câmera) e troque entre eles com um clique; ficam na pasta `presets/`.
 - Menu completo no próprio app; as configurações ficam em `olho.toml` e são recarregadas na hora.
 
 ## Como usar
@@ -25,7 +26,7 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 1. Instale o [OBS Studio](https://obsproject.com/) uma vez (só para ter o driver *OBS Virtual Camera*).
 2. Abra `Olho Estelar.exe`.
 3. No programa da live, escolha a câmera **OBS Virtual Camera** (por padrão 1280×720, 30 FPS; mude na aba **Câmera**).
-4. Ajuste tudo pelo menu: abas **Ajustes**, **Poses**, **Ações** e **Câmera**.
+4. Ajuste tudo pelo menu: abas **Ajustes**, **Poses**, **Ações**, **Câmera** e **Presets**.
 
 ### Privacidade
 
@@ -63,8 +64,8 @@ src/
   main.rs     entrada e modos de teste
   app.rs      janela, laço principal, AFK, teclas de atalho
   render.rs   desenho do personagem, fundos, reações, Zzz
-  ui.rs       menu (abas Ajustes, Poses, Ações, Câmera)
-  config.rs   olho.toml
+  ui.rs       menu (abas Ajustes, Poses, Ações, Câmera, Presets)
+  config.rs   olho.toml e presets
   audio.rs    microfone (WASAPI)
   vcam.rs     webcam virtual (memória compartilhada do OBS Virtual Camera)
   nv12.rs     conversão de cor BT.709

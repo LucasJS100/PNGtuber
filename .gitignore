@@ -7,6 +7,7 @@
 # configurações e registro pessoais
 olho.toml
 olho.log
+presets/
 
 # scripts temporários de limpeza
 Limpar pasta antiga.bat

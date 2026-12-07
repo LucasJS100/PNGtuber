@@ -143,7 +143,7 @@ fn main() {
         r.render(1.0 / 30.0, 0.05, false, &cfg);
         println!("img:{name:10} carga {load:.0} ms | {} ms/quadro | erro={:?}", res.join(" | "), r.img_error);
         r.frame.save_png(format!("{out}/img_{name}.png")).unwrap();
-        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.42, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None };
+        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.42, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None };
         let t1 = Instant::now();
         let _ = ui.frame(ui::Input { x: 800.0, y: 300.0, ..Default::default() }, &r.frame, &mut cfg, &st);
         println!("   menu {:.2} ms", t1.elapsed().as_secs_f64() * 1000.0);
@@ -152,7 +152,7 @@ fn main() {
     cfg.fundo = "galaxia".into();
     let mut r = render::Renderer::new(w, h, &cfg);
     for _ in 0..30 { r.render(1.0 / 30.0, 0.05, false, &cfg); }
-    let st = ui::Status { cam: "em uso — desligue a câmera virtual do OBS", cam_ok: false, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.2, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None };
+    let st = ui::Status { cam: "em uso — desligue a câmera virtual do OBS", cam_ok: false, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.2, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None };
     let _ = ui.frame(ui::Input { x: 900.0, y: 140.0, ..Default::default() }, &r.frame, &mut cfg, &st);
     ui.pix.save_png(format!("{out}/ui_galaxia.png")).unwrap();
 }
@@ -216,10 +216,11 @@ fn pose_test(out: &str) {
     let mics = vec!["Microfone (Wave Link Stream)".to_string()];
     let fundos = vec![("roxo".to_string(), "Roxo liso".to_string())];
     let mut ui = ui::Ui::new();
-    for (tab, pose) in [(0u8, "controle"), (1, "controle"), (1, "auto"), (2, "controle"), (3, "controle")] {
+    let prs = vec![("Live de jogo".to_string(), true), ("Conversa vertical".to_string(), false), ("Backrooms".to_string(), false)];
+    for (tab, pose) in [(0u8, "controle"), (1, "controle"), (1, "auto"), (2, "controle"), (3, "controle"), (4, "controle")] {
         cfg.pose = pose.into();
         ui.tab = tab;
-        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Mic", mic_ok: true, meter: 0.3, ms: 4.1, note: None, mics: &mics, fundos: &fundos, pad: Some(true), raw_ok: true, pose_ms: 3.2, afk: tab == 2, afk_key: "Ctrl + F8", capturing: None, wave_key: "F9", hotkey_ok: true, afk_msg: Some("Mutado: Microfone (Wave:3)") };
+        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Mic", mic_ok: true, meter: 0.3, ms: 4.1, note: None, mics: &mics, fundos: &fundos, pad: Some(true), raw_ok: true, pose_ms: 3.2, afk: tab == 2, afk_key: "Ctrl + F8", capturing: None, wave_key: "F9", hotkey_ok: true, afk_msg: Some("Mutado: Microfone (Wave:3)"), presets: &prs, preset_msg: Some("Preset \"Live de jogo\" salvo.") };
         let _ = ui.frame(ui::Input { x: 900.0, y: 200.0, ..Default::default() }, &r.frame, &mut cfg, &st);
         ui.pix.save_png(format!("{out}/ui_{tab}_{pose}.png")).unwrap();
     }

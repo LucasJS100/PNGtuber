@@ -62,9 +62,26 @@ fn set_window_icon(hwnd: *mut std::ffi::c_void) {
     }
 }
 
+/// Letras digitadas na janela (para o campo de nome dos presets).
+static TYPED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+struct TypedChars;
+impl minifb::InputCallback for TypedChars {
+    fn add_char(&mut self, c: u32) {
+        if let Ok(mut v) = TYPED.lock() {
+            if v.len() < 64 {
+                v.push(c);
+            }
+        }
+    }
+}
+fn typed_chars() -> Vec<u32> {
+    TYPED.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}
+
 /// Abre a janela de prévia + menu.
 fn open_window() -> Option<Window> {
     let mut wn = Window::new("Olho Estelar", ui::WIN_W, ui::WIN_H, WindowOptions::default()).ok()?;
+    wn.set_input_callback(Box::new(TypedChars));
     wn.set_target_fps(0);
     set_window_icon(wn.get_window_handle());
     Some(wn)
@@ -171,6 +188,10 @@ pub fn run() {
     let mut pressed_latch = false;
     let mut fake_ui = false;
     let mut reader = crate::input::Reader::new();
+    // presets salvos (pasta presets/ ao lado do .exe)
+    let preset_dir = dir.join("presets");
+    let mut presets = crate::config::list_presets(&preset_dir);
+    let mut preset_msg: Option<(String, Instant)> = None;
     // AFK
     let mut afk = false;
     let mut afk_seen = crate::afk::presses(0);
@@ -330,9 +351,11 @@ pub fn run() {
             was_down = down;
             input.down = down;
             input.wheel = wn.get_scroll_wheel().map(|(_, y)| y).unwrap_or(0.0);
-            fake |= wn.is_key_down(Key::T);
+            let typing = ui.as_ref().map(|u| u.typing()).unwrap_or(false);
+            fake |= !typing && wn.is_key_down(Key::T);
             let mut changed = false;
-            for k in wn.get_keys_pressed(KeyRepeat::Yes) {
+            let keys = if typing { Vec::new() } else { wn.get_keys_pressed(KeyRepeat::Yes) };
+            for k in keys {
                 match k {
                     Key::Equal | Key::NumPadPlus => { cfg.zoom *= 1.1; changed = true }
                     Key::Minus | Key::NumPadMinus => { cfg.zoom /= 1.1; changed = true }
@@ -475,6 +498,11 @@ pub fn run() {
                 };
                 let afk_key_name = if cfg.afk_tecla == 0 { String::new() } else { crate::afk::key_name(cfg.afk_tecla, cfg.afk_mods) };
                 let wave_key_name = if cfg.tchau_tecla == 0 { String::new() } else { crate::afk::key_name(cfg.tchau_tecla, cfg.tchau_mods) };
+                let preset_rows: Vec<(String, bool)> =
+                    presets.iter().map(|(n, p)| (n.clone(), crate::config::apply_preset(p, &cfg) == cfg)).collect();
+                if preset_msg.as_ref().map(|m| m.1.elapsed() > Duration::from_secs(4)).unwrap_or(false) {
+                    preset_msg = None;
+                }
                 let st = Status {
                     cam: &cam_status,
                     cam_ok: cam.is_some(),
@@ -494,14 +522,37 @@ pub fn run() {
                     wave_key: &wave_key_name,
                     hotkey_ok: crate::afk::hotkey_ok(),
                     afk_msg: afk_msg.as_deref(),
+                    presets: &preset_rows,
+                    preset_msg: preset_msg.as_ref().map(|m| m.0.as_str()),
                 };
-                let act = u.frame(input, &renderer.frame, &mut cfg, &st);
+                u.chars.extend(typed_chars());
+                let mut act = u.frame(input, &renderer.frame, &mut cfg, &st);
                 fake_ui = act.fake_talk;
                 if act.changed {
                     dirty_since = Some(now);
                 }
                 if act.afk_toggle {
                     toggle_afk = true;
+                }
+                if let Some(n) = act.preset_save.take() {
+                    match crate::config::save_preset(&preset_dir, &n, &cfg) {
+                        Ok(n) => preset_msg = Some((format!("Preset \"{n}\" salvo."), now)),
+                        Err(e) => preset_msg = Some((format!("Não consegui salvar: {e}"), now)),
+                    }
+                    presets = crate::config::list_presets(&preset_dir);
+                }
+                if let Some(n) = act.preset_apply.take() {
+                    if let Some((_, p)) = presets.iter().find(|p| p.0 == n) {
+                        cfg = crate::config::apply_preset(p, &cfg);
+                        dirty_since = Some(now);
+                        preset_msg = Some((format!("Usando \"{n}\"."), now));
+                        log(&format!("preset aplicado: {n}"));
+                    }
+                }
+                if let Some(n) = act.preset_delete.take() {
+                    crate::config::delete_preset(&preset_dir, &n);
+                    presets = crate::config::list_presets(&preset_dir);
+                    preset_msg = Some((format!("Preset \"{n}\" apagado."), now));
                 }
                 if act.wave {
                     renderer.wave();
