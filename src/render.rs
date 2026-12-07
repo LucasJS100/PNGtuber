@@ -407,8 +407,14 @@ pub struct Renderer {
     bg_level: f32,
     pub meter: f32,
     // olho
+    /// tempo desde o início da piscada (< 0 = sem piscar)
     blink_t: f32,
+    /// (fechar, fechado, abrir) em segundos
+    blink_dur: (f32, f32, f32),
     next_blink: f32,
+    /// pálpebra: 0 aberta, 1 fechada (já com o AFK)
+    lid_amt: f32,
+    afk_lid: f32,
     look: (f32, f32),
     look_target: (f32, f32),
     next_look: f32,
@@ -481,8 +487,11 @@ impl Renderer {
             hop: 0.0,
             bg_level: 0.0,
             meter: 0.0,
-            blink_t: 0.0,
+            blink_t: -1.0,
+            blink_dur: (0.07, 0.03, 0.12),
             next_blink,
+            lid_amt: 0.0,
+            afk_lid: 0.0,
             look: (0.0, 0.0),
             look_target: (0.0, 0.0),
             next_look: 2.0,
@@ -538,15 +547,59 @@ impl Renderer {
         self.talk_amt += (tgt - self.talk_amt) * (1.0 - (-dt * 8.0).exp());
     }
 
+    /// Quanto a pálpebra está fechada agora (0 a 1).
+    #[allow(dead_code)]
+    pub fn lid(&self) -> f32 {
+        self.lid_amt
+    }
+
+    fn start_blink(&mut self) {
+        // cada piscada tem um ritmo um pouco diferente: fecha rápido, abre mais devagar
+        self.blink_t = 0.0;
+        self.blink_dur = (self.rng.range(0.05, 0.08), self.rng.range(0.015, 0.05), self.rng.range(0.09, 0.15));
+    }
+
     fn update_eye(&mut self, dt: f32) {
-        self.next_blink -= dt;
+        // ---- piscar natural
+        self.next_blink -= dt * if self.talking { 1.5 } else { 1.0 }; // falando, pisca mais
         if self.next_blink <= 0.0 {
-            self.blink_t = 0.12;
-            self.next_blink = if self.rng.next() < 0.15 { 0.3 } else { self.rng.range(2.5, 6.5) };
+            self.start_blink();
+            let r = self.rng.next();
+            self.next_blink = if r < 0.16 {
+                // piscada dupla
+                self.rng.range(0.2, 0.3)
+            } else {
+                // intervalos irregulares: a maioria entre 2 e 5 s, às vezes bem mais longos
+                let u = self.rng.next();
+                1.6 + 2.2 * (-((1.0 - u).max(1e-3)).ln()) .min(4.0)
+            };
         }
-        if self.blink_t > 0.0 {
-            self.blink_t -= dt;
+        let mut amt = 0.0;
+        if self.blink_t >= 0.0 {
+            self.blink_t += dt;
+            let (c, h, o) = self.blink_dur;
+            let t = self.blink_t;
+            amt = if t < c {
+                let x = t / c;
+                x * x // acelera ao fechar
+            } else if t < c + h {
+                1.0
+            } else if t < c + h + o {
+                let x = (t - c - h) / o;
+                1.0 - x * (2.0 - x) // desacelera ao abrir
+            } else {
+                self.blink_t = -1.0;
+                0.0
+            };
         }
+        // AFK: fecha devagar, como quem pega no sono; ao voltar, abre rápido
+        let tgt = if self.afk { 1.0 } else { 0.0 };
+        let rate = if self.afk { 2.5 } else { 9.0 };
+        self.afk_lid += (tgt - self.afk_lid) * (1.0 - (-dt * rate).exp());
+        if self.afk_lid > 0.995 {
+            self.afk_lid = 1.0;
+        }
+        self.lid_amt = amt.max(self.afk_lid);
         self.next_look -= dt;
         if self.next_look <= 0.0 {
             let r = self.rng.next();
@@ -558,6 +611,10 @@ impl Renderer {
                 (self.rng.range(0.9, 1.15), self.rng.range(-0.2, 0.15))
             };
             self.next_look = self.rng.range(1.2, 4.0);
+            // olhar para outro lado às vezes vem junto com uma piscada
+            if self.blink_t < 0.0 && self.rng.next() < 0.25 {
+                self.start_blink();
+            }
         }
         let k = 1.0 - (-dt * 16.0).exp();
         if self.look_cam && self.talking {
@@ -912,8 +969,25 @@ impl Renderer {
         let eye = Image::new(self.eye_buf.clone());
         draw_image(&mut self.frame, &eye, c.x, c.y, c.w, c.h, ts, 1.0, BlendMode::SourceOver);
         art.rim.draw(&mut self.frame, ts, 1.0, BlendMode::SourceOver);
-        if self.blink_t > 0.0 || self.afk {
-            art.lid.draw(&mut self.frame, ts, 1.0, BlendMode::SourceOver);
+        if self.lid_amt > 0.02 {
+            // a pálpebra desce de cima: a imagem da pálpebra fechada vai "esticando" para baixo
+            let l = &art.lid;
+            let a = self.lid_amt.min(1.0);
+            if a > 0.97 {
+                l.draw(&mut self.frame, ts, 1.0, BlendMode::SourceOver);
+            } else {
+                // pálpebra descendo: mostra só a parte de baixo da imagem (com a borda dos cílios),
+                // presa no topo do olho, como uma cortina descendo
+                let src = &l.img.mips[0];
+                let (sw, sh) = (src.width(), src.height());
+                let rows = ((sh as f32 * a).round() as u32).clamp(1, sh);
+                if let Some(mut part) = Pixmap::new(sw, rows) {
+                    let off = ((sh - rows) * sw * 4) as usize;
+                    part.data_mut().copy_from_slice(&src.data()[off..]);
+                    let img = Image::new(part);
+                    draw_image(&mut self.frame, &img, l.x, l.y, l.w, l.h * (rows as f32 / sh as f32), ts, 1.0, BlendMode::SourceOver);
+                }
+            }
         }
     }
 

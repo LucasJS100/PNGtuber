@@ -196,13 +196,25 @@ pub fn run() {
     let mut afk = false;
     let mut afk_seen = crate::afk::presses(0);
     let mut wave_seen = crate::afk::presses(1);
-    let mut afk_muted: Option<bool> = None; // Some(estava_mudo antes) quando nós mutamos
+    let mut afk_muted: Option<(String, bool)> = None; // (microfone, estava_mudo antes) quando nós mutamos
+    // microfone: confere de tempos em tempos se trocou/voltou
+    let mut mic_check = Instant::now() + Duration::from_secs(4);
+    // câmera: avisa na bandeja quando cai e quando volta
+    let mut cam_was_ok = false;
+    let mut cam_warned = false;
     let mut afk_msg: Option<String> = None;
     // captura de tecla: (0 = AFK, 1 = tchau)
     let mut capture: Option<(usize, crate::afk::Capture)> = None;
     let mut hk = [(cfg.afk_tecla, cfg.afk_mods), (cfg.tchau_tecla, cfg.tchau_mods)];
     crate::afk::set_hotkey(0, hk[0].0, hk[0].1);
     crate::afk::set_hotkey(1, hk[1].0, hk[1].1);
+    // Ctrl+Alt+1…9 → presets
+    let mut preset_keys_on: Option<bool> = None;
+    let mut preset_seen = [0u32; 9];
+    // desfazer: guarda o visual antes de cada "rodada" de mudanças
+    let mut undo: Vec<crate::config::Config> = Vec::new();
+    let mut prev_cfg = cfg.clone();
+    let mut last_edit = Instant::now() - Duration::from_secs(10);
     let mut toggle_afk = false;
 
     loop {
@@ -217,6 +229,11 @@ pub fn run() {
                     cam = Some(c);
                     cam_status = format!("ligada {w}x{h} @ {fps}");
                     log("câmera virtual ligada");
+                    if cam_warned {
+                        cam_warned = false;
+                        crate::tray::notify("Câmera virtual voltou", "O Olho Estelar está mandando imagem de novo.");
+                    }
+                    cam_was_ok = true;
                 }
                 Err(OpenError::InUse) => cam_status = "em uso — desligue a câmera virtual do OBS".into(),
                 Err(OpenError::Other(e)) => {
@@ -225,6 +242,10 @@ pub fn run() {
                 }
             }
             cam_retry = now + Duration::from_secs(2);
+            if cam.is_none() && cam_was_ok && !cam_warned {
+                cam_warned = true;
+                crate::tray::notify("A câmera virtual caiu", &format!("Câmera: {cam_status}. Vou tentando religar sozinho."));
+            }
         }
 
         // ---- microfone
@@ -245,7 +266,22 @@ pub fn run() {
                 }
             }
         };
-        if (mic_dead || mic_wanted != cfg.microfone) && (now >= mic_retry || mic_wanted != cfg.microfone) {
+        // a cada 4 s: se o microfone pedido voltou (ou o padrão do Windows mudou), troca para ele
+        let mut mic_switch = false;
+        if now >= mic_check {
+            mic_check = now + Duration::from_secs(4);
+            if let (Some(m), Some(best)) = (mic.as_ref(), audio::resolve(&cfg.microfone)) {
+                if best != m.name {
+                    log(&format!("microfone mudou: {} -> {best}", m.name));
+                    mic_switch = true;
+                }
+            }
+            let l = audio::list_names();
+            if l != mics {
+                mics = l;
+            }
+        }
+        if mic_switch || ((mic_dead || mic_wanted != cfg.microfone) && (now >= mic_retry || mic_wanted != cfg.microfone)) {
             mic = None;
             rms.store(0, Ordering::Relaxed);
             mic_wanted = cfg.microfone.clone();
@@ -355,8 +391,26 @@ pub fn run() {
             fake |= !typing && wn.is_key_down(Key::T);
             let mut changed = false;
             let keys = if typing { Vec::new() } else { wn.get_keys_pressed(KeyRepeat::Yes) };
+            let ctrl = wn.is_key_down(Key::LeftCtrl) || wn.is_key_down(Key::RightCtrl);
             for k in keys {
                 match k {
+                    Key::Z if ctrl => {
+                        if let Some(c) = undo.pop() {
+                            cfg = c;
+                            prev_cfg = cfg.clone();
+                            dirty_since = Some(now);
+                        }
+                    }
+                    Key::F11 => {
+                        if let Some(u) = ui.as_mut() {
+                            u.full = !u.full;
+                        }
+                    }
+                    Key::Escape => {
+                        if let Some(u) = ui.as_mut() {
+                            u.full = false;
+                        }
+                    }
                     Key::Equal | Key::NumPadPlus => { cfg.zoom *= 1.1; changed = true }
                     Key::Minus | Key::NumPadMinus => { cfg.zoom /= 1.1; changed = true }
                     Key::Left => { cfg.mover_x -= 0.02; changed = true }
@@ -427,17 +481,18 @@ pub fn run() {
             renderer.afk = afk;
             log(if afk { "AFK ligado" } else { "AFK desligado" });
             if afk && cfg.afk_mutar {
-                match crate::afk::set_mic_mute(&cfg.microfone, true) {
+                let alvo = if cfg.afk_microfone.is_empty() { cfg.microfone.clone() } else { cfg.afk_microfone.clone() };
+                match crate::afk::set_mic_mute(&alvo, true) {
                     Ok((name, was)) => {
-                        afk_muted = Some(was);
+                        afk_muted = Some((name.clone(), was));
                         afk_msg = Some(format!("Mutado: {name}"));
                     }
                     Err(e) => afk_msg = Some(format!("Não consegui mutar: {e}")),
                 }
             } else if !afk {
-                if let Some(was) = afk_muted.take() {
+                if let Some((name, was)) = afk_muted.take() {
                     if !was {
-                        let _ = crate::afk::set_mic_mute(&cfg.microfone, false);
+                        let _ = crate::afk::set_mic_mute(&name, false);
                     }
                     afk_msg = Some("Microfone desmutado.".into());
                 }
@@ -448,6 +503,43 @@ pub fn run() {
         if conv_key.0 != cfg.camera.matriz || conv_key.1 != cfg.camera.faixa || conv_key.2 != cfg.camera.saturacao {
             conv_key = (cfg.camera.matriz.clone(), cfg.camera.faixa.clone(), cfg.camera.saturacao);
             conv = Converter::new(&conv_key.0, &conv_key.1, conv_key.2);
+        }
+
+        // ---- atalhos de preset (Ctrl+Alt+1…9)
+        if preset_keys_on != Some(cfg.atalhos_presets) && capture.is_none() {
+            preset_keys_on = Some(cfg.atalhos_presets);
+            for i in 0..9 {
+                let (vk, mods) = if cfg.atalhos_presets { (0x31 + i as u32, 0x0002 | 0x0001) } else { (0, 0) };
+                crate::afk::set_hotkey(2 + i, vk, mods);
+                preset_seen[i] = crate::afk::presses(2 + i);
+            }
+        }
+        for i in 0..9 {
+            let p = crate::afk::presses(2 + i);
+            if p != preset_seen[i] {
+                preset_seen[i] = p;
+                if let Some((n, pc)) = presets.get(i) {
+                    cfg = crate::config::apply_preset(pc, &cfg);
+                    dirty_since = Some(now);
+                    preset_msg = Some((format!("Usando \"{n}\"."), now));
+                    log(&format!("preset por atalho: {n}"));
+                    if win.is_none() {
+                        crate::tray::notify("Preset trocado", &format!("Usando \"{n}\"."));
+                    }
+                }
+            }
+        }
+
+        // ---- desfazer: cada "rodada" de mudanças (separadas por 0,8 s) vira um passo
+        if cfg != prev_cfg {
+            if now - last_edit > Duration::from_millis(800) {
+                undo.push(prev_cfg.clone());
+                if undo.len() > 40 {
+                    undo.remove(0);
+                }
+            }
+            last_edit = now;
+            prev_cfg = cfg.clone();
         }
 
         // ---- tamanho/FPS da câmera mudou: refaz o desenho e reabre a câmera virtual
@@ -523,6 +615,8 @@ pub fn run() {
                     hotkey_ok: crate::afk::hotkey_ok(),
                     afk_msg: afk_msg.as_deref(),
                     presets: &preset_rows,
+                    can_undo: !undo.is_empty(),
+                    preset_keys: cfg.atalhos_presets,
                     preset_msg: preset_msg.as_ref().map(|m| m.0.as_str()),
                 };
                 u.chars.extend(typed_chars());
@@ -549,6 +643,20 @@ pub fn run() {
                         log(&format!("preset aplicado: {n}"));
                     }
                 }
+                if act.undo {
+                    if let Some(c) = undo.pop() {
+                        cfg = c;
+                        prev_cfg = cfg.clone();
+                        dirty_since = Some(now);
+                    }
+                }
+                if let Some(n) = act.preset_overwrite.take() {
+                    match crate::config::save_preset(&preset_dir, &n, &cfg) {
+                        Ok(n) => preset_msg = Some((format!("Preset \"{n}\" atualizado."), now)),
+                        Err(e) => preset_msg = Some((format!("Não consegui salvar: {e}"), now)),
+                    }
+                    presets = crate::config::list_presets(&preset_dir);
+                }
                 if let Some(n) = act.preset_delete.take() {
                     crate::config::delete_preset(&preset_dir, &n);
                     presets = crate::config::list_presets(&preset_dir);
@@ -564,8 +672,10 @@ pub fn run() {
                         crate::afk::set_hotkey(1, hk[1].0, hk[1].1);
                     } else {
                         // solta as teclas atuais para conseguir ler a nova
-                        crate::afk::set_hotkey(0, 0, 0);
-                        crate::afk::set_hotkey(1, 0, 0);
+                        for i in 0..crate::afk::SLOTS {
+                            crate::afk::set_hotkey(i, 0, 0);
+                        }
+                        preset_keys_on = None;
                         capture = Some((slot as usize, crate::afk::Capture::new()));
                     }
                 }
@@ -624,11 +734,12 @@ pub fn run() {
         file.save(&cfg);
     }
     // saindo durante o AFK: devolve o microfone como estava
-    if let Some(false) = afk_muted {
-        let _ = crate::afk::set_mic_mute(&cfg.microfone, false);
+    if let Some((name, false)) = afk_muted.as_ref() {
+        let _ = crate::afk::set_mic_mute(name, false);
     }
-    crate::afk::set_hotkey(0, 0, 0);
-    crate::afk::set_hotkey(1, 0, 0);
+    for i in 0..crate::afk::SLOTS {
+        crate::afk::set_hotkey(i, 0, 0);
+    }
     crate::tray::remove();
     drop(cam);
     drop(mic);

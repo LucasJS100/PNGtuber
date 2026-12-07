@@ -9,11 +9,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-// atalhos: 0 = AFK, 1 = tchau. Cada um: vk | mods << 16
-static TARGET: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-static PRESSES: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+// atalhos: 0 = AFK, 1 = tchau, 2..=10 = presets 1 a 9. Cada um: vk | mods << 16
+pub const SLOTS: usize = 11;
+static TARGET: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+static PRESSES: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
 static OK: AtomicBool = AtomicBool::new(false);
-static DOWN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static DOWN: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
 static STARTED: OnceLock<()> = OnceLock::new();
 
 /// Gancho de teclado do Windows: vê a tecla em qualquer janela (jogo incluído) e a "engole",
@@ -21,7 +22,7 @@ static STARTED: OnceLock<()> = OnceLock::new();
 unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
-        for slot in 0..2 {
+        for slot in 0..SLOTS {
         let t = TARGET[slot].load(Ordering::Relaxed);
         if t != 0 && k.vkCode == (t & 0xFFFF) {
             let msg = wp as u32;

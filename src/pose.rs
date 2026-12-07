@@ -55,6 +55,15 @@ pub const GAME_KEYS: &[u16] = &[
     0x2F, 0x30, 0x1D, 0x38, 0x39,
 ];
 
+/// Letras, números e pontuação (o que escreve texto no chat).
+fn is_text_key(k: u16) -> bool {
+    matches!(k, 0x02..=0x0D | 0x10..=0x1B | 0x1E..=0x29 | 0x2B..=0x35 | 0x56 | 0x73 | 0x7E)
+}
+
+/// tempo mínimo que um toque aparece apertado (s): toques rápidos de jogo duram ~50 ms,
+/// rápido demais para o dedo chegar e para alguém ver na live
+const MIN_PRESS: f32 = 0.16;
+
 /// duração do aceno de tchau (s)
 pub const WAVE_LEN: f32 = 2.9;
 const WAVE_ART_PPM: f32 = 1750.0;
@@ -108,6 +117,15 @@ pub struct PoseScene {
     rr: [usize; 2],
     knob_ang: f32,
     prev_keys: Vec<u16>,
+    /// toques rápidos ficam visíveis por um tempo mínimo (tecla, tempo restante)
+    key_hold: Vec<(u16, f32)>,
+    raw_prev: u16,
+    btn_hold: [f32; 16],
+    mb_prev: u8,
+    typing_until: f32,
+    type_prev: Vec<u16>,
+    type_recent: Vec<(u16, f32)>,
+    mb_hold: [f32; 3],
     mouse_off: (f32, f32),
     wheel_t: f32,
     // modo automático
@@ -195,6 +213,14 @@ impl PoseScene {
             rr: [0, 0],
             knob_ang: 0.0,
             prev_keys: Vec::new(),
+            key_hold: Vec::new(),
+            raw_prev: 0,
+            btn_hold: [0.0; 16],
+            mb_prev: 0,
+            typing_until: 0.0,
+            type_prev: Vec::new(),
+            type_recent: Vec::new(),
+            mb_hold: [0.0; 3],
             mouse_off: (0.0, 0.0),
             wheel_t: 0.0,
             active: None,
@@ -210,13 +236,49 @@ impl PoseScene {
         }
     }
 
-    fn key_visible(cfg: &Config, code: u16) -> bool {
-        cfg.teclas == "todas" || GAME_KEYS.contains(&code)
+    fn key_visible(&self, cfg: &Config, code: u16) -> bool {
+        match cfg.teclas.as_str() {
+            "todas" => true,
+            "jogo" => GAME_KEYS.contains(&code),
+            // automático: tudo aparece, menos letras/números enquanto você está digitando
+            _ => !(self.t < self.typing_until && is_text_key(code)),
+        }
+    }
+
+    /// Está escondendo as teclas porque detectou que você está digitando (modo automático).
+    #[allow(dead_code)]
+    pub fn hiding_typing(&self) -> bool {
+        self.t < self.typing_until
+    }
+
+    /// Detecta digitação: Enter (abre o chat na maioria dos jogos) ou 3 letras diferentes
+    /// fora das de jogo em 1,5 s. Esconde letras e números até 2,5 s depois da última.
+    fn detect_typing(&mut self, keys: &[u16]) {
+        let newly: Vec<u16> = keys.iter().copied().filter(|k| !self.type_prev.contains(k)).collect();
+        self.type_prev = keys.to_vec();
+        let t = self.t;
+        self.type_recent.retain(|r| t - r.1 < 1.5);
+        for k in newly {
+            if k == 0x1C || k == 0xE01C {
+                self.typing_until = self.typing_until.max(t + 4.0);
+            }
+            if !is_text_key(k) {
+                continue;
+            }
+            if !GAME_KEYS.contains(&k) {
+                self.type_recent.retain(|r| r.0 != k);
+                self.type_recent.push((k, t));
+            }
+            if t < self.typing_until || self.type_recent.len() >= 3 {
+                self.typing_until = t + 2.5;
+            }
+        }
     }
 
     /// Atualiza e desenha. `base` leva unidades da arte do personagem para pixels do quadro.
     pub fn draw(&mut self, frame: &mut Pixmap, base: Transform, dt: f32, inp: &InputState, cfg: &Config, afk: bool) {
         self.t += dt;
+        self.detect_typing(&inp.keys);
         // AFK: o acessório cai e some; ao voltar, sobe de novo
         self.drop = if afk { (self.drop + dt * 1.8).min(1.0) } else { (self.drop - dt * 3.0).max(0.0) };
         let empty = InputState::default();
@@ -233,7 +295,7 @@ impl PoseScene {
         if pad_act || !pad.connected {
             self.prev_pad = *pad;
         }
-        let kb_act = inp.keys.iter().any(|&k| Self::key_visible(cfg, k)) || inp.mouse_btn != 0 || inp.mouse_dx.hypot(inp.mouse_dy) > 3.0;
+        let kb_act = inp.keys.iter().any(|&k| self.key_visible(cfg, k)) || inp.mouse_btn != 0 || inp.mouse_dx.hypot(inp.mouse_dy) > 3.0;
         if pad_act {
             self.last_pad = self.t;
         }
@@ -362,7 +424,21 @@ impl PoseScene {
 
     // ------------------------------------------------------------------ controle
     fn build_ctrl(&mut self, dt: f32, pad: &Pad, out: &mut Vec<(usize, Xf, bool)>, dynm: &mut Mesh) {
-        let b = pad.buttons;
+        // segura toques rápidos por um tempo mínimo
+        let raw = pad.buttons;
+        let newly_raw = raw & !self.raw_prev;
+        self.raw_prev = raw;
+        let mut b = raw;
+        for i in 0..16 {
+            if newly_raw >> i & 1 != 0 {
+                self.btn_hold[i] = MIN_PRESS;
+            } else {
+                self.btn_hold[i] = (self.btn_hold[i] - dt).max(0.0);
+            }
+            if self.btn_hold[i] > 0.0 {
+                b |= 1 << i;
+            }
+        }
         let m = &self.ctrl;
         let mut tops: Vec<(String, V3)> = Vec::new();
         let tilt = 0.30f32;
@@ -469,8 +545,8 @@ impl PoseScene {
         } else {
             add(top_of("stick_l"), [0.0, -0.003, rt_r * 0.8])
         };
-        let lt = smooth(&mut self.thumb_l, l_target, dt, 30.0);
-        let rtp = smooth(&mut self.thumb_r, r_target, dt, 30.0);
+        let lt = smooth(&mut self.thumb_l, l_target, dt, 40.0);
+        let rtp = smooth(&mut self.thumb_r, r_target, dt, 40.0);
         for (k, tip) in [("l", lt), ("r", rtp)] {
             let p0 = m.anchor(&format!("thumb_{k}0"));
             let p1 = m.anchor(&format!("thumb_{k}1"));
@@ -496,6 +572,17 @@ impl PoseScene {
         // teclas novas (para o knob e para os dedos "fingindo")
         let newly: Vec<u16> = inp.keys.iter().copied().filter(|k| !self.prev_keys.contains(k)).collect();
         self.prev_keys = inp.keys.clone();
+        // toques rápidos continuam "apertados" por um tempo mínimo
+        for h in &mut self.key_hold {
+            h.1 -= dt;
+        }
+        self.key_hold.retain(|h| h.1 > 0.0);
+        for &k in &newly {
+            self.key_hold.retain(|h| h.0 != k);
+            self.key_hold.push((k, MIN_PRESS));
+        }
+        let mut keys: Vec<u16> = self.key_hold.iter().map(|h| h.0).filter(|k| !inp.keys.contains(k)).collect();
+        keys.extend(inp.keys.iter().copied());
         for &k in &newly {
             match k {
                 0xE030 => self.knob_ang += 0.35,
@@ -503,20 +590,20 @@ impl PoseScene {
                 _ => {}
             }
         }
-        self.ghost.retain(|g| inp.keys.contains(&g.0));
+        self.ghost.retain(|g| keys.contains(&g.0));
 
         // cada tecla apertada: (mão, dedo, alvo, acende)
         let mut targ: [[Option<(V3, bool)>; 5]; 2] = [[None; 5]; 2];
         let mut lit_keys: Vec<u16> = Vec::new();
         let mut right_used = false;
         let (off_l, off_r_now) = (self.off_l, self.off_r.unwrap_or([0.0; 3]));
-        for &k in &inp.keys {
+        for &k in &keys {
             let Some(t) = top_of(k) else { continue };
             let side = if THUMB_KEYS.contains(&k) { 0 } else if t[0] < split { 0 } else { 1 };
             if side == 1 {
                 right_used = true;
             }
-            if Self::key_visible(cfg, k) {
+            if self.key_visible(cfg, k) {
                 lit_keys.push(k);
                 let off = if side == 0 { off_l } else { off_r_now };
                 let f = if THUMB_KEYS.contains(&k) {
@@ -600,8 +687,20 @@ impl PoseScene {
         self.off_r = Some(nr);
         let r_visible = !self.r_docked;
 
-        // peças
-        let mb = inp.mouse_btn;
+        // peças (cliques rápidos também ficam visíveis um tempo mínimo)
+        let newly_mb = inp.mouse_btn & !self.mb_prev;
+        self.mb_prev = inp.mouse_btn;
+        let mut mb = inp.mouse_btn;
+        for i in 0..3 {
+            if newly_mb >> i & 1 != 0 {
+                self.mb_hold[i] = MIN_PRESS;
+            } else {
+                self.mb_hold[i] = (self.mb_hold[i] - dt).max(0.0);
+            }
+            if self.mb_hold[i] > 0.0 {
+                mb |= 1 << i;
+            }
+        }
         let mxf = Xf::tr([mo.0, mo.1, 0.0]);
         for (i, p) in m.parts.iter().enumerate() {
             let n = p.name.as_str();
@@ -659,7 +758,7 @@ impl PoseScene {
                 };
                 let Some(tgt) = tgt else { continue };
                 let tips = if side == 0 { &mut self.tips } else { &mut self.tips_r };
-                let tip = smooth(&mut tips[f], tgt, dt, 28.0);
+                let tip = smooth(&mut tips[f], tgt, dt, 45.0);
                 let d = len(sub(tip, knk));
                 let mid = add(lerp(knk, tip, 0.5), [0.0, 0.0, 0.003 + d * 0.22]);
                 capsule(dynm, knk, mid, r0, (r0 + r1) * 0.5, self.mao_k);

@@ -45,6 +45,10 @@ fn main() {
         pose_test(&out);
         return;
     }
+    if std::env::var("DEMO").is_ok() {
+        demo(&out);
+        return;
+    }
     let mut cfg = config::Config::default();
     let (w, h) = (cfg.camera.largura, cfg.camera.altura);
     let conv = nv12::Converter::new("709", "limitada", 1.0);
@@ -143,7 +147,7 @@ fn main() {
         r.render(1.0 / 30.0, 0.05, false, &cfg);
         println!("img:{name:10} carga {load:.0} ms | {} ms/quadro | erro={:?}", res.join(" | "), r.img_error);
         r.frame.save_png(format!("{out}/img_{name}.png")).unwrap();
-        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.42, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None };
+        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.42, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None, can_undo: false, preset_keys: true };
         let t1 = Instant::now();
         let _ = ui.frame(ui::Input { x: 800.0, y: 300.0, ..Default::default() }, &r.frame, &mut cfg, &st);
         println!("   menu {:.2} ms", t1.elapsed().as_secs_f64() * 1000.0);
@@ -152,7 +156,7 @@ fn main() {
     cfg.fundo = "galaxia".into();
     let mut r = render::Renderer::new(w, h, &cfg);
     for _ in 0..30 { r.render(1.0 / 30.0, 0.05, false, &cfg); }
-    let st = ui::Status { cam: "em uso — desligue a câmera virtual do OBS", cam_ok: false, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.2, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None };
+    let st = ui::Status { cam: "em uso — desligue a câmera virtual do OBS", cam_ok: false, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.2, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None, can_undo: false, preset_keys: true };
     let _ = ui.frame(ui::Input { x: 900.0, y: 140.0, ..Default::default() }, &r.frame, &mut cfg, &st);
     ui.pix.save_png(format!("{out}/ui_galaxia.png")).unwrap();
 }
@@ -196,6 +200,18 @@ fn pose_test(out: &str) {
         println!("{name:12} quadro {:.2} ms | pose {:.2} ms (render 3D na última mudança)", tot * 100.0, r.pose.ms);
         r.frame.save_png(format!("{out}/{name}.png")).unwrap();
     }
+    // piscadas: guarda um quadro com a pálpebra no meio
+    {
+        cfg.pose = "nenhuma".into();
+        r.input = InputState::default();
+        let mut got = 0;
+        for _ in 0..3000 {
+            r.render(1.0 / 120.0, 0.0, false, &cfg);
+            let l = r.lid();
+            if got == 0 && l > 0.3 && l < 0.6 { r.frame.save_png(format!("{out}/piscar_meio.png")).unwrap(); got = 1; }
+            if got == 1 && l > 0.97 { r.frame.save_png(format!("{out}/piscar_fechado.png")).unwrap(); got = 2; }
+        }
+    }
     cfg.pose = "teclado".into();
     r.input = InputState::default();
     r.wave();
@@ -220,9 +236,53 @@ fn pose_test(out: &str) {
     for (tab, pose) in [(0u8, "controle"), (1, "controle"), (1, "auto"), (2, "controle"), (3, "controle"), (4, "controle")] {
         cfg.pose = pose.into();
         ui.tab = tab;
-        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Mic", mic_ok: true, meter: 0.3, ms: 4.1, note: None, mics: &mics, fundos: &fundos, pad: Some(true), raw_ok: true, pose_ms: 3.2, afk: tab == 2, afk_key: "Ctrl + F8", capturing: None, wave_key: "F9", hotkey_ok: true, afk_msg: Some("Mutado: Microfone (Wave:3)"), presets: &prs, preset_msg: Some("Preset \"Live de jogo\" salvo.") };
+        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Mic", mic_ok: true, meter: 0.3, ms: 4.1, note: None, mics: &mics, fundos: &fundos, pad: Some(true), raw_ok: true, pose_ms: 3.2, afk: tab == 2, afk_key: "Ctrl + F8", capturing: None, wave_key: "F9", hotkey_ok: true, afk_msg: Some("Mutado: Microfone (Wave:3)"), presets: &prs, preset_msg: Some("Preset \"Live de jogo\" salvo."), can_undo: true, preset_keys: true };
         let _ = ui.frame(ui::Input { x: 900.0, y: 200.0, ..Default::default() }, &r.frame, &mut cfg, &st);
         ui.pix.save_png(format!("{out}/ui_{tab}_{pose}.png")).unwrap();
     }
     println!("{}", toml::to_string_pretty(&cfg).unwrap());
+}
+
+/// Quadros para o GIF do README: fala, teclado seguindo as teclas e tchau.
+#[cfg(not(windows))]
+fn demo(out: &str) {
+    use pose::*;
+    let mut cfg = config::Config::default();
+    cfg.fundo = std::env::var("BG").unwrap_or_else(|_| "ceu".into());
+    cfg.pose = "teclado".into();
+    cfg.teclado.inclinacao = 38.0;
+    cfg.teclado.giro = 180.0;
+    cfg.teclado.tamanho = 1.5;
+    cfg.teclado.altura = 0.15;
+    cfg.teclas = "todas".into();
+    let mut r = render::Renderer::new(960, 540, &cfg);
+    let dt = 1.0 / 30.0;
+    // sequência de teclas (scancodes) ao longo do tempo
+    let seq: [(f32, f32, &[u16]); 8] = [
+        (0.3, 0.9, &[0x11]), (0.9, 1.2, &[0x11, 0x1E]), (1.2, 1.5, &[0x1F]), (1.5, 1.8, &[0x20]),
+        (1.8, 2.0, &[0x39]), (2.2, 2.4, &[0x13]), (2.5, 2.8, &[0x24, 0x26]), (3.0, 3.3, &[0x12]),
+    ];
+    let total = 150;
+    for i in 0..total {
+        let t = i as f32 * dt;
+        let mut inp = InputState::default();
+        for (a, b, keys) in seq.iter() {
+            if t >= *a && t < *b {
+                inp.keys = keys.to_vec();
+            }
+        }
+        if (1.0..1.15).contains(&t) || (2.6..2.75).contains(&t) {
+            inp.mouse_btn = 1;
+        }
+        inp.mouse_dx = (t * 3.0).sin() * 60.0;
+        r.input = inp;
+        if i == 100 {
+            r.wave();
+        }
+        // fala em rajadas
+        let talk = ((t * 2.2).sin() > 0.1) && t < 3.2;
+        let rms = if talk { 0.25 + 0.15 * (t * 17.0).sin().abs() } else { 0.0 };
+        r.render(dt, rms, false, &cfg);
+        r.frame.save_png(format!("{out}/demo_{i:03}.png")).unwrap();
+    }
 }

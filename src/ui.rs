@@ -55,6 +55,9 @@ pub struct Status<'a> {
     /// presets salvos: (nome, está em uso)
     pub presets: &'a [(String, bool)],
     pub preset_msg: Option<&'a str>,
+    pub can_undo: bool,
+    /// atalhos Ctrl+Alt+1…9 ligados
+    pub preset_keys: bool,
 }
 
 #[derive(Default)]
@@ -72,6 +75,9 @@ pub struct Actions {
     pub preset_save: Option<String>,
     pub preset_apply: Option<String>,
     pub preset_delete: Option<String>,
+    /// salvar o visual atual por cima deste preset
+    pub preset_overwrite: Option<String>,
+    pub undo: bool,
 }
 
 struct Glyph {
@@ -101,6 +107,9 @@ pub struct Ui {
     confirm_del: Option<String>,
     preset_scroll: usize,
     blink: u32,
+    /// prévia em tela cheia (sem o menu)
+    pub full: bool,
+    full_t: u32,
 }
 
 fn c(rgb: [u8; 3], a: f32) -> Color {
@@ -144,6 +153,8 @@ impl Ui {
             confirm_del: None,
             preset_scroll: 0,
             blink: 0,
+            full: false,
+            full_t: 0,
         }
     }
 
@@ -356,6 +367,36 @@ impl Ui {
         let mut act = Actions::default();
         self.pix.fill(c(BG, 1.0));
 
+        // ---- prévia em tela cheia: só a câmera; clique (ou Esc/F11) volta
+        if self.full {
+            self.full_t = self.full_t.saturating_add(1);
+            let (ww, wh) = (WIN_W as f32, WIN_H as f32);
+            let s = (ww / cam_frame.width() as f32).min(wh / cam_frame.height() as f32);
+            let (dw, dh) = (cam_frame.width() as f32 * s, cam_frame.height() as f32 * s);
+            self.pix.fill(Color::from_rgba8(0, 0, 0, 255));
+            self.pix.draw_pixmap(
+                0,
+                0,
+                cam_frame.as_ref(),
+                &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
+                Transform::from_row(s, 0.0, 0.0, s, (ww - dw) / 2.0, (wh - dh) / 2.0),
+                None,
+            );
+            // dica some sozinha depois de uns segundos
+            if self.full_t < 90 {
+                let a = if self.full_t < 70 { 0.85 } else { 0.85 * (90 - self.full_t) as f32 / 20.0 };
+                let t = "Clique, Esc ou F11 para voltar ao menu";
+                let tw = self.text_w(t, 13, false);
+                self.rect((ww - tw) / 2.0 - 14.0, wh - 52.0, tw + 28.0, 32.0, 10.0, c(CARD, a));
+                self.text(t, (ww - tw) / 2.0, wh - 31.0, 13, false, TEXT, tw + 4.0);
+            }
+            if self.input.pressed {
+                self.full = false;
+            }
+            return act;
+        }
+        self.full_t = 0;
+
         // ---- prévia
         let (px, py, pw, ph) = PREV;
         self.rect(px - 1.0, py - 1.0, pw + 2.0, ph + 2.0, 6.0, c(TRACK, 1.0));
@@ -398,13 +439,21 @@ impl Ui {
             self.text("A marca branca é o filtro de ruído: a barra precisa passar dela quando você fala.", lx + 14.0, y + 92.0, 12, false, MUTED, pw - 28.0);
         }
         y += 140.0;
-        let bw = (pw - 20.0) / 3.0;
-        let (_, held) = self.button("Segure: testar fala", lx, y, bw, 36.0, true);
+        let gap = 8.0;
+        let bw = (pw - 4.0 * gap) / 5.0;
+        let bx = |i: f32| lx + i * (bw + gap);
+        let (_, held) = self.button("Testar fala", bx(0.0), y, bw, 36.0, true);
         act.fake_talk = held;
-        if self.button("Pasta de fundos", lx + bw + 10.0, y, bw, 36.0, false).0 {
+        if self.button("Desfazer", bx(1.0), y, bw, 36.0, false).0 && st.can_undo {
+            act.undo = true;
+        }
+        if self.button("Tela cheia", bx(2.0), y, bw, 36.0, false).0 {
+            self.full = true;
+        }
+        if self.button("Pasta de fundos", bx(3.0), y, bw, 36.0, false).0 {
             act.open_folder = true;
         }
-        if self.button("Abrir olho.toml", lx + 2.0 * (bw + 10.0), y, bw, 36.0, false).0 {
+        if self.button("olho.toml", bx(4.0), y, bw, 36.0, false).0 {
             act.open_config = true;
         }
 
@@ -429,7 +478,7 @@ impl Ui {
             1 => self.panel_poses(cfg, st, &mut y),
             2 => self.panel_afk(cfg, st, &mut act, &mut y),
             3 => self.panel_camera(cfg, st, &mut y),
-            _ => self.panel_presets(st, &mut act, &mut y),
+            _ => self.panel_presets(cfg, st, &mut act, &mut y),
         };
         if ch {
             cfg.sanitize();
@@ -555,7 +604,8 @@ impl Ui {
         self.name_focus && self.tab == 4
     }
 
-    fn panel_presets(&mut self, st: &Status, act: &mut Actions, y: &mut f32) -> bool {
+    fn panel_presets(&mut self, cfg: &mut Config, st: &Status, act: &mut Actions, y: &mut f32) -> bool {
+        let mut ch = false;
         let x0 = PANEL_X + 14.0;
         let full = PANEL_W - 28.0;
         self.blink = self.blink.wrapping_add(1);
@@ -619,15 +669,17 @@ impl Ui {
             self.text(m, x0, *y + 12.0, 12, false, OK, full);
             *y += 20.0;
         }
-        *y += 8.0;
+        *y += 4.0;
+        ch |= self.toggle("Atalhos Ctrl+Alt+1 a 9", &mut cfg.atalhos_presets, x0, *y, full);
+        *y += 34.0;
 
         // ---- lista
         self.header(&format!("Seus presets ({})", st.presets.len()), y);
         if st.presets.is_empty() {
             self.text("Nenhum preset salvo ainda.", x0, *y + 12.0, 13, false, MUTED, full);
-            return false;
+            return ch;
         }
-        let row_h = 40.0;
+        let row_h = 70.0;
         let bottom = 690.0;
         let fit = (((bottom - *y) / row_h).floor() as usize).max(1);
         let max_scroll = st.presets.len().saturating_sub(fit);
@@ -642,22 +694,34 @@ impl Ui {
         for (name, active) in st.presets.iter().skip(self.preset_scroll).take(fit) {
             let ry = *y;
             self.rect(x0, ry, full, row_h - 6.0, 8.0, c(if *active { TRACK } else { CARD }, 1.0));
-            let bw = 66.0;
-            let name_w = full - 2.0 * bw - 28.0;
-            self.text(name, x0 + 10.0, ry + 22.0, 13, true, TEXT, name_w);
-            if *active {
-                let tw = self.text_w(name, 13, true).min(name_w);
-                if tw + 50.0 < name_w {
-                    self.text("em uso", x0 + 18.0 + tw, ry + 22.0, 11, false, OK, 60.0);
-                }
+            // linha 1: nome + atalho / em uso
+            let idx = st.presets.iter().position(|p| &p.0 == name).unwrap_or(99);
+            let mut sub = String::new();
+            if st.preset_keys && idx < 9 {
+                sub = format!("Ctrl+Alt+{}", idx + 1);
             }
-            let bx = x0 + full - 2.0 * bw - 10.0;
-            if self.button("Usar", bx, ry + 4.0, bw, row_h - 14.0, false).0 {
+            if *active {
+                sub = if sub.is_empty() { "em uso".into() } else { format!("em uso · {sub}") };
+            }
+            let sub_w = if sub.is_empty() { 0.0 } else { self.text_w(&sub, 11, false) + 8.0 };
+            self.text(name, x0 + 10.0, ry + 20.0, 13, true, TEXT, full - 24.0 - sub_w);
+            if !sub.is_empty() {
+                self.text(&sub, x0 + full - 10.0 - sub_w + 8.0, ry + 20.0, 11, false, if *active { OK } else { MUTED }, sub_w);
+            }
+            // linha 2: botões
+            let bw = (full - 20.0 - 8.0) / 3.0;
+            let by = ry + 30.0;
+            let bh = 28.0;
+            if self.button("Usar", x0 + 10.0, by, bw, bh, false).0 {
                 act.preset_apply = Some(name.clone());
                 self.confirm_del = None;
             }
+            if self.button("Salvar", x0 + 14.0 + bw, by, bw, bh, false).0 {
+                act.preset_overwrite = Some(name.clone());
+                self.confirm_del = None;
+            }
             let confirming = self.confirm_del.as_deref() == Some(name.as_str());
-            if self.button(if confirming { "Certeza?" } else { "Apagar" }, bx + bw + 4.0, ry + 4.0, bw, row_h - 14.0, confirming).0 {
+            if self.button(if confirming { "Certeza?" } else { "Apagar" }, x0 + 18.0 + 2.0 * bw, by, bw, bh, confirming).0 {
                 if confirming {
                     act.preset_delete = Some(name.clone());
                     self.confirm_del = None;
@@ -670,7 +734,7 @@ impl Ui {
         if max_scroll > 0 {
             self.text(&format!("Role para ver mais ({}/{})", self.preset_scroll + fit.min(st.presets.len()), st.presets.len()), x0, *y + 12.0, 11, false, MUTED, full);
         }
-        false
+        ch
     }
 
     fn panel_camera(&mut self, cfg: &mut Config, st: &Status, y: &mut f32) -> bool {
@@ -747,6 +811,13 @@ impl Ui {
         *y += 18.0;
         self.text("Troque a Faixa.", x0, *y + 10.0, 12, false, MUTED, full);
         *y += 20.0;
+        *y += 6.0;
+        self.header("Janela", y);
+        ch |= self.toggle("Ao fechar, fica na bandeja", &mut cfg.bandeja, x0, *y, full);
+        *y += 32.0;
+        ch |= self.toggle("Abrir junto com o Windows", &mut cfg.iniciar_com_windows, x0, *y, full);
+        *y += 32.0;
+
         let _ = st;
         ch
     }
@@ -782,9 +853,19 @@ impl Ui {
         self.header("Microfone", y);
         ch |= self.toggle("Mutar o microfone no Windows", &mut cfg.afk_mutar, x0, *y, full);
         *y += 32.0;
-        let m = st.afk_msg.unwrap_or("Muta o mesmo microfone escolhido em Ajustes.");
-        self.text(m, x0, *y + 10.0, 12, false, MUTED, full);
-        *y += 26.0;
+        // qual microfone mutar: o mesmo do personagem ou outro (ex.: o físico, quando o personagem escuta uma mixagem)
+        let n = st.mics.len() as i32 + 1;
+        let cur = if cfg.afk_microfone.is_empty() { 0 } else { st.mics.iter().position(|m| m == &cfg.afk_microfone).map(|i| i as i32 + 1).unwrap_or(0) };
+        let lab = if cur == 0 { "O mesmo de Ajustes".to_string() } else { st.mics[(cur - 1) as usize].clone() };
+        let d = self.selector("Mutar", &lab, y);
+        if d != 0 {
+            let i = (cur + d).rem_euclid(n);
+            cfg.afk_microfone = if i == 0 { String::new() } else { st.mics[(i - 1) as usize].clone() };
+            ch = true;
+        }
+        let m = st.afk_msg.unwrap_or("Escolha o microfone que a live usa.");
+        self.text(m, x0, *y + 8.0, 12, false, MUTED, full);
+        *y += 24.0;
 
         self.header("Tchau", y);
         if self.button("Dar tchau", x0, *y, full, 36.0, true).0 {
@@ -797,12 +878,6 @@ impl Ui {
             self.text(l, x0, *y + 10.0, 12, false, MUTED, full);
             *y += 18.0;
         }
-        *y += 6.0;
-        self.header("Janela", y);
-        ch |= self.toggle("Ao fechar, fica na bandeja", &mut cfg.bandeja, x0, *y, full);
-        *y += 32.0;
-        ch |= self.toggle("Abrir junto com o Windows", &mut cfg.iniciar_com_windows, x0, *y, full);
-        *y += 32.0;
         ch
     }
 
@@ -874,11 +949,20 @@ impl Ui {
             ch |= self.slider("Giro", &mut cfg.teclado.giro, -180.0, 180.0, &deg, y);
             ch |= self.slider("Altura", &mut cfg.teclado.altura, -1.0, 1.0, &pct, y);
             ch |= self.slider("Lado", &mut cfg.teclado.lado, -1.0, 1.0, &pct, y);
-            let lab = if cfg.teclas == "todas" { "Todas (mostra o que digita)" } else { "Só as de jogo" };
-            if self.selector("Teclas", lab, y) != 0 {
-                cfg.teclas = if cfg.teclas == "todas" { "jogo".into() } else { "todas".into() };
+            const TECLAS: [(&str, &str); 3] = [("auto", "Automático"), ("jogo", "Só as de jogo"), ("todas", "Todas, sempre")];
+            let ti = TECLAS.iter().position(|t| t.0 == cfg.teclas).unwrap_or(0);
+            let d = self.selector("Teclas", TECLAS[ti].1, y);
+            if d != 0 {
+                cfg.teclas = TECLAS[((ti as i32 + d).rem_euclid(3)) as usize].0.into();
                 ch = true;
             }
+            let note = match cfg.teclas.as_str() {
+                "jogo" => "Só o lado esquerdo (WASD etc.) aparece.",
+                "todas" => "Tudo aparece, até o que você digita no chat.",
+                _ => "Esconde as letras quando você digita.",
+            };
+            self.text(note, PANEL_X + 14.0, *y + 8.0, 12, false, MUTED, PANEL_W - 28.0);
+            *y += 18.0;
         }
         self.header("Aparência", y);
         ch |= self.slider("Brilho", &mut cfg.pose_brilho, 0.0, 2.0, &pct, y);

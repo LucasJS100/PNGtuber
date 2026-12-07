@@ -87,6 +87,24 @@ pub fn list_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Nome do microfone que `open` escolheria agora (o pedido, ou o padrão do Windows se ele não existir).
+pub fn resolve(wanted: &str) -> Option<String> {
+    let host = cpal::default_host();
+    let wanted_l = wanted.trim().to_lowercase();
+    if !wanted_l.is_empty() {
+        if let Ok(list) = host.input_devices() {
+            for d in list {
+                if let Ok(n) = d.description() {
+                    if n.name().to_lowercase().contains(&wanted_l) {
+                        return Some(n.name().to_string());
+                    }
+                }
+            }
+        }
+    }
+    host.default_input_device().and_then(|d| d.description().ok()).map(|n| n.name().to_string())
+}
+
 pub fn open(wanted: &str, out: Arc<AtomicU32>) -> Result<Mic, String> {
     let host = cpal::default_host();
     let wanted_l = wanted.trim().to_lowercase();

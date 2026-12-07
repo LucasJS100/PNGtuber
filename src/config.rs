@@ -35,7 +35,8 @@ pub struct Config {
     pub imagem_escurecer: f32,
     /// acessório nas mãos: nenhuma, controle, teclado, auto (muda sozinho pelo que você usa)
     pub pose: String,
-    /// teclas que aparecem no teclado: "jogo" (só as de jogo, lado esquerdo) ou "todas"
+    /// teclas que aparecem no teclado: "auto" (todas, mas esconde letras quando você digita),
+    /// "jogo" (só as de jogo, lado esquerdo) ou "todas"
     pub teclas: String,
     /// brilho das mãos e das teclas acesas (0 a 2)
     pub pose_brilho: f32,
@@ -46,6 +47,10 @@ pub struct Config {
     pub afk_mods: u32,
     /// mutar o microfone no Windows enquanto estiver AFK
     pub afk_mutar: bool,
+    /// microfone a mutar no AFK ("" = o mesmo que o personagem escuta)
+    pub afk_microfone: String,
+    /// Ctrl+Alt+1…9 trocam para os presets 1 a 9 da lista
+    pub atalhos_presets: bool,
     /// tecla do tchau (aceno) — mesmo formato da do AFK
     pub tchau_tecla: u32,
     pub tchau_mods: u32,
@@ -123,13 +128,15 @@ impl Default for Config {
             imagem_granulado: true,
             imagem_escurecer: 0.15,
             pose: "nenhuma".into(),
-            teclas: "jogo".into(),
+            teclas: "auto".into(),
             pose_brilho: 1.0,
             controle: Prop::default(),
             teclado: Prop { inclinacao: 35.0, ..Prop::default() },
             afk_tecla: 0,
             afk_mods: 0,
             afk_mutar: true,
+            afk_microfone: String::new(),
+            atalhos_presets: true,
             tchau_tecla: 0,
             tchau_mods: 0,
             bandeja: true,
@@ -161,7 +168,7 @@ const HEADER: &str = "\
 # ganho: sensibilidade | limiar: filtro de ruído (0 a 1)
 # reacao: padrao, pulsar, tremer, quicar, girar, flutuar, olhar | intensidade 0.2-2
 # zoom 0.5-4 | foco 0 (corpo) a 1 (cabeça) | mover_x / mover_y: -0.6 a 0.6
-# pose: nenhuma, controle, teclado ou auto | teclas: jogo (só as de jogo) ou todas
+# pose: nenhuma, controle, teclado ou auto | teclas: auto (esconde ao digitar), jogo (só as de jogo) ou todas
 # [controle] e [teclado]: tamanho 0.3-2.5, inclinacao 0-90, giro -180 a 180, altura e lado -1 a 1
 # camera.largura/altura/fps: tamanho da webcam (dá para mudar pelo menu, aba Câmera)
 # camera.faixa: limitada ou completa | camera.matriz: 709 ou 601 (ajuste de cor)
@@ -186,8 +193,8 @@ impl Config {
         if !["nenhuma", "controle", "teclado", "auto"].contains(&self.pose.as_str()) {
             self.pose = "nenhuma".into();
         }
-        if self.teclas != "todas" {
-            self.teclas = "jogo".into();
+        if !["auto", "jogo", "todas"].contains(&self.teclas.as_str()) {
+            self.teclas = "auto".into();
         }
         let c = &mut self.camera;
         c.largura = (c.largura.clamp(320, 3840) / 2) * 2;
@@ -325,6 +332,8 @@ fn keep_local(p: &mut Config, cur: &Config) {
     p.tchau_tecla = cur.tchau_tecla;
     p.tchau_mods = cur.tchau_mods;
     p.afk_mutar = cur.afk_mutar;
+    p.afk_microfone = cur.afk_microfone.clone();
+    p.atalhos_presets = cur.atalhos_presets;
     p.bandeja = cur.bandeja;
     p.iniciar_com_windows = cur.iniciar_com_windows;
     p.camera.previa = cur.camera.previa;

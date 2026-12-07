@@ -269,6 +269,7 @@ pub fn capsule(out: &mut Mesh, p0: V3, p1: V3, r0: f32, r1: f32, mat: u8) {
 
 /// Superelipsoide (bloco arredondado) com afinamento: centro `c`, semi-eixos `r`,
 /// expoentes `e` (horizontal, vertical; menor = mais quadrado) e `taper` (largura em cima ÷ embaixo).
+#[allow(dead_code)]
 pub fn blob(out: &mut Mesh, xf: &Xf, r: V3, e: (f32, f32), taper: f32, mat: u8) {
     const NU: usize = 20;
     const NV: usize = 14;

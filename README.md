@@ -2,7 +2,11 @@
 
 PNGtuber leve escrito em Rust: uma estrela com um olho, envolta num manto escuro, que reage à sua voz e aparece como **webcam virtual** em qualquer programa de live (TikTok LIVE Studio, OBS, Discord…).
 
+<p align="center"><img src="assets/demo.gif" alt="Olho Estelar falando, digitando e acenando" width="448"></p>
+
 Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual do OBS.
+
+**[⬇ Baixar a versão mais nova](https://github.com/LucasJS100/PNGtuber/releases/latest)** (pegue o `.zip` em *Assets*, extraia e abra `Olho Estelar.exe`).
 
 ## Recursos
 
@@ -14,11 +18,13 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
   - **Teclado Ajazz AK820 Pro + mouse**: as teclas afundam e acendem, as duas mãos digitam e a mão direita vai do mouse ao teclado quando precisa.
   - **Automático**: troca sozinho para o que você usou por último.
   - Tamanho, inclinação, giro e posição ajustáveis.
-- **AFK**: olho fecha, o acessório cai, aparecem "Zzz" e o microfone é mutado no Windows (desmuta ao voltar).
+- **AFK**: olho fecha devagar, o acessório cai, aparecem "Zzz" e o microfone escolhido é mutado no Windows (desmuta ao voltar).
+- **Piscar natural**: ritmo irregular, piscadas duplas e mais piscadas enquanto você fala.
 - **Tchau**: uma mãozinha lisa e brilhante acena ao lado da estrela.
 - **Teclas de atalho globais** para AFK e tchau (funcionam com o jogo em foco).
 - **Fica na bandeja**: fechar a janela deixa o app (e a webcam) rodando no ícone perto do relógio; clique para abrir, botão direito para AFK, tchau ou sair. Também pode abrir junto com o Windows, já escondido na bandeja.
-- **Presets**: salve o visual atual com um nome (fundo, cores, reação, poses, câmera) e troque entre eles com um clique; ficam na pasta `presets/`.
+- **Presets**: salve o visual atual com um nome (fundo, cores, reação, poses, câmera) e troque com um clique ou com **Ctrl+Alt+1…9**; ficam na pasta `presets/`.
+- **Desfazer** (Ctrl+Z) e **prévia em tela cheia** (F11).
 - Menu completo no próprio app; as configurações ficam em `olho.toml` e são recarregadas na hora.
 
 ## Como usar
@@ -32,6 +38,17 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 
 - Para animar as poses, o app lê teclado, mouse e controle **somente enquanto uma pose está ligada**. Nada é gravado ou enviado: só o estado do momento fica na memória.
 - No modo de teclas **"Só as de jogo"** (padrão), só as teclas de jogo do lado esquerdo acendem; nas outras as mãos fingem digitar sem mostrar a tecla, então ninguém consegue ler o que você escreve no chat.
+
+## Publicar uma versão nova (Releases)
+
+O arquivo `.github/workflows/release.yml` compila o app no GitHub. Para publicar:
+
+```bash
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+Em alguns minutos aparece a Release com o `.zip` pronto. Também dá para rodar à mão na aba **Actions → Release → Run workflow**.
 
 ## Compilar
 
