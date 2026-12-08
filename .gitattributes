@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Scripts do Blender: só geraram os modelos 3D e fundos (o app não usa Python).
+# Não contam na barra de linguagens do GitHub.
+blender/** linguist-vendored
