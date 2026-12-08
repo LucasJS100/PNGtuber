@@ -11,20 +11,22 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 ## Recursos
 
 - **Reage à voz** com 7 estilos (padrão, pulsar, tremer, quicar, girar, flutuar, olhar) e intensidade ajustável.
-- **Webcam virtual**: escreve direto no driver *OBS Virtual Camera* (o OBS não precisa estar aberto); tamanho ajustável pelo menu (horizontal, vertical, quadrado ou personalizado) e 30/60 FPS.
+- **Webcam virtual**: escreve direto no driver *OBS Virtual Camera* (o OBS não precisa estar aberto); tamanho ajustável pelo menu (horizontal, vertical, quadrado ou personalizado) e 30/60 FPS. O menu avisa se o driver não está instalado e se algum programa está usando a câmera.
+- **Modo econômico**: com a janela na bandeja e nenhum programa usando a câmera, o app desenha só 2 quadros por segundo; volta ao normal assim que a live abre a câmera.
 - **Fundos**: galáxia, hiperespaço, nebulosa, céu com nuvens, cores lisas e 12 espaços liminares feitos no Blender. Imagens próprias na pasta `fundos/` também viram fundo (ampliadas automaticamente).
 - **Poses com acessório 3D**, renderizadas pelo próprio app em tempo real:
   - **Controle** (estilo 8BitDo, lilás): botões, gatilhos, direcional e analógicos seguem o seu controle de verdade (XInput); os polegares vão até o botão apertado.
   - **Teclado Ajazz AK820 Pro + mouse**: as teclas afundam e acendem, as duas mãos digitam e a mão direita vai do mouse ao teclado quando precisa.
   - **Automático**: troca sozinho para o que você usou por último.
   - Tamanho, inclinação, giro e posição ajustáveis.
-- **AFK**: olho fecha devagar, o acessório cai, aparecem "Zzz" e o microfone escolhido é mutado no Windows (desmuta ao voltar).
+- **AFK**: olho fecha devagar, o acessório cai, aparecem "Zzz" e o microfone escolhido é mutado no Windows (desmuta ao voltar). O microfone nunca fica mudo esquecido: se o app for fechado no meio do AFK (Gerenciador de Tarefas, desligar o PC), ele desmuta na hora ou da próxima vez que abrir.
 - **Piscar natural**: ritmo irregular, piscadas duplas e mais piscadas enquanto você fala.
 - **Tchau**: uma mãozinha lisa e brilhante acena ao lado da estrela.
 - **Teclas de atalho globais** para AFK e tchau (funcionam com o jogo em foco).
 - **Fica na bandeja**: fechar a janela deixa o app (e a webcam) rodando no ícone perto do relógio; clique para abrir, botão direito para AFK, tchau ou sair. Também pode abrir junto com o Windows, já escondido na bandeja.
-- **Presets**: salve o visual atual com um nome (fundo, cores, reação, poses, câmera) e troque com um clique ou com **Ctrl+Alt+1…9**; ficam na pasta `presets/`.
-- **Desfazer** (Ctrl+Z) e **prévia em tela cheia** (F11).
+- **Presets**: salve o visual atual com um nome (fundo, cores, reação, poses, zoom, câmera) e troque com um clique ou com **Ctrl+Alt+1…9**; ficam na pasta `presets/`. O que você ajusta com um preset em uso fica salvo nele (dá para desligar). A sensibilidade do microfone não muda com o preset.
+- **Desfazer** (Ctrl+Z) e **prévia em tela cheia** (F11). Com a câmera em pé (720×1280 etc.), a prévia do menu fica alta e grande.
+- **Se der erro, reabre sozinho**: o erro fica anotado no `olho.log` (com data, hora e versão) e a câmera volta no programa da live em poucos segundos.
 - Menu completo no próprio app; as configurações ficam em `olho.toml` e são recarregadas na hora.
 
 ## Como usar
@@ -37,11 +39,11 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 ### Privacidade
 
 - Para animar as poses, o app lê teclado, mouse e controle **somente enquanto uma pose está ligada**. Nada é gravado ou enviado: só o estado do momento fica na memória.
-- Modo de teclas **"Automático"** (padrão): no jogo as teclas apertadas acendem; quando você começa a digitar texto (chat), as mãos fingem digitar sem mostrar quais teclas, então ninguém consegue ler o que você escreve. **"Só as de jogo"** nunca mostra as teclas de texto e **"Todas"** mostra tudo.
+- Modo de teclas **"Automático"** (padrão): letras e números só acendem quando a janela em foco é um jogo em tela cheia, e mesmo assim somem quando você começa a digitar no chat do jogo. Fora do jogo (Discord, navegador, LIVE Studio, senhas), as mãos fingem digitar sem mostrar quais teclas, então ninguém consegue ler o que você escreve. **"Só as de jogo"** mostra só o lado esquerdo (WASD etc.), também só em jogo de tela cheia, e **"Todas"** mostra tudo.
 
 ## Publicar uma versão nova (Releases)
 
-O arquivo `.github/workflows/release.yml` compila o app no GitHub. Para publicar:
+A cada envio (push), o `.github/workflows/ci.yml` compila o app no Windows e roda os testes; se algo quebrar, aparece um X vermelho no commit. O `.github/workflows/release.yml` compila e publica o `.exe`. Para publicar:
 
 1. Mande as mudanças para o GitHub (commit + push).
 2. Na página do repositório: **Releases → Draft a new release**, crie uma tag nova (ex.: `v1.2.0`) e clique em **Publish release**.
@@ -57,6 +59,7 @@ No Windows:
 ```powershell
 cargo build --release
 # o programa fica em target\release\olho-estelar.exe
+cargo test --release   # testes automáticos (configuração, presets, privacidade das teclas, cores)
 ```
 
 Para o ícone ser embutido no `.exe`, compile num *Developer PowerShell for VS* (que tem o `rc.exe`); sem ele o app funciona igual, só sem ícone.

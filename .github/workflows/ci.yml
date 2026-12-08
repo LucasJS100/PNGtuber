@@ -1,0 +1,38 @@
+# Confere o código a cada envio (push) para o GitHub: compila no Windows, roda os
+# testes automáticos e o clippy. Se algo quebrar, aparece um X vermelho no commit
+# antes de você publicar uma Release.
+name: Checagem
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "assets/demo.gif", "blender/**", "fundos/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v5
+
+      - name: Instalar Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Ferramentas do Visual Studio (rc.exe, para o ícone do .exe)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache da compilação
+        uses: Swatinem/rust-cache@v2
+
+      - name: Compilar
+        run: cargo build --release
+
+      - name: Testes
+        run: cargo test --release
+
+      - name: Clippy (sugestões de código; não reprova)
+        run: cargo clippy --release
