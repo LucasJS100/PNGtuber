@@ -361,7 +361,6 @@ pub fn run() {
         return;
     }
     install_crash_handler();
-    unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
 
     let dir = exe_dir();
     let img_dir = dir.join("fundos");
@@ -1090,6 +1089,8 @@ pub fn run() {
                 break;
             }
         }
+        // (o sleep do Rust já usa o timer de alta precisão do Windows 10/11, então não
+        // precisa mais pedir ao Windows para deixar o relógio do sistema inteiro mais rápido)
         let pace = if economy { Duration::from_millis(500) } else { frame_dur };
         next += pace;
         let now2 = Instant::now();
@@ -1120,5 +1121,4 @@ pub fn run() {
     crate::tray::remove();
     drop(cam);
     micw.quit.store(true, Ordering::Relaxed);
-    unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
 }

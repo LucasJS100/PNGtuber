@@ -811,7 +811,7 @@ impl Renderer {
         self.draw_eye(eye_ts);
 
         // acessório nas mãos (controle ou teclado), na frente do manto
-        if cfg.pose != "nenhuma" || self.pose_visible() {
+        if cfg.pose != "nenhuma" {
             self.pose.draw(&mut self.frame, base, dt, &self.input, cfg, self.afk);
         }
 
@@ -886,10 +886,6 @@ impl Renderer {
                 self.frame.stroke_path(&path, &paint, &stroke, ts, None);
             }
         }
-    }
-
-    fn pose_visible(&self) -> bool {
-        false
     }
 
     fn draw_beams(&mut self, ts: Transform) {

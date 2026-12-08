@@ -94,16 +94,6 @@ fn main() {
         println!("{fundo:12} r{} c{} f{} desenho", raios as u8, contorno as u8, faiscas as u8, ); println!("   desenho {:.2} ms/quadro | nv12 {:.2} ms/quadro", tr * 1000.0 / n as f64, tc * 1000.0 / n as f64);
     }
 
-    if let Ok(f) = std::env::var("BASEFRAME") {
-        let mut cfg = config::Config::default();
-        cfg.fundo = std::env::var("BG").unwrap_or_else(|_| "roxo".into());
-        cfg.raios = false;
-        let mut r = render::Renderer::new(1280, 720, &cfg);
-        for _ in 0..20 { r.render(1.0 / 30.0, 0.0, false, &cfg); }
-        r.frame.save_png(&f).unwrap();
-        return;
-    }
-
     // ---- estilos de reação: 3 quadros de cada (parado, falando, falando alto)
     if std::env::var("STYLES").is_ok() {
         for st in ["padrao", "pulsar", "tremer", "quicar", "girar", "flutuar", "olhar"] {
