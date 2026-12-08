@@ -141,3 +141,110 @@ pub fn open(wanted: &str, out: Arc<AtomicU32>) -> Result<Mic, String> {
     stream.play().map_err(|e| e.to_string())?;
     Ok(Mic { _stream: stream, name, beats, last_err })
 }
+
+// ---------------------------------------------------------------- thread do microfone
+// Abrir o microfone e procurar os dispositivos (o Wave Link cria vários) pode levar
+// dezenas de milissegundos. Por isso tudo isso roda numa thread separada, e a parte
+// que desenha a câmera só lê o volume e o status prontos.
+
+/// Estado do microfone compartilhado com o resto do app.
+pub struct MicShared {
+    /// volume (RMS) atual, em bits de f32
+    pub level: Arc<AtomicU32>,
+    /// microfone pedido (parte do nome; vazio = padrão do Windows)
+    pub wanted: std::sync::Mutex<String>,
+    /// texto para o menu e se está funcionando
+    pub status: std::sync::Mutex<(String, bool)>,
+    /// lista de microfones do Windows
+    pub names: std::sync::Mutex<Vec<String>>,
+    /// pede para atualizar a lista já
+    pub refresh: std::sync::atomic::AtomicBool,
+    pub quit: std::sync::atomic::AtomicBool,
+}
+
+pub fn start_worker(wanted: String, names: Vec<String>, log: fn(&str)) -> Arc<MicShared> {
+    use std::time::{Duration, Instant};
+    let sh = Arc::new(MicShared {
+        level: Arc::new(AtomicU32::new(0)),
+        wanted: std::sync::Mutex::new(wanted),
+        status: std::sync::Mutex::new(("abrindo...".into(), false)),
+        names: std::sync::Mutex::new(names),
+        refresh: std::sync::atomic::AtomicBool::new(false),
+        quit: std::sync::atomic::AtomicBool::new(false),
+    });
+    let s = sh.clone();
+    let _ = std::thread::Builder::new().name("microfone".into()).spawn(move || {
+        let mut mic: Option<Mic> = None;
+        let mut opened_for: Option<String> = None; // pedido usado na última abertura
+        let mut retry = Instant::now();
+        let mut beats = (0u32, Instant::now()); // último contador visto e quando mudou
+        let mut check = Instant::now() + Duration::from_secs(4);
+        while !s.quit.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            let wanted = s.wanted.lock().map(|w| w.clone()).unwrap_or_default();
+            // o microfone só é considerado "caído" se parar de mandar áudio por 3 s
+            let dead = match mic.as_ref() {
+                None => true,
+                Some(m) => {
+                    let b = m.beats.load(Ordering::Relaxed);
+                    if b != beats.0 {
+                        beats = (b, now);
+                    }
+                    if now - beats.1 > Duration::from_secs(3) {
+                        let err = m.last_err.lock().ok().and_then(|e| e.clone()).unwrap_or_default();
+                        log(&format!("microfone parou de mandar áudio; reabrindo ({err})"));
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            // a cada 4 s: se o microfone pedido voltou (ou o padrão do Windows mudou), troca
+            let mut switch = false;
+            if now >= check || s.refresh.swap(false, Ordering::Relaxed) {
+                check = now + Duration::from_secs(4);
+                if let (Some(m), Some(best)) = (mic.as_ref(), resolve(&wanted)) {
+                    if best != m.name {
+                        log(&format!("microfone mudou: {} -> {best}", m.name));
+                        switch = true;
+                    }
+                }
+                let l = list_names();
+                if let Ok(mut n) = s.names.lock() {
+                    if *n != l {
+                        *n = l;
+                    }
+                }
+            }
+            let changed = opened_for.as_deref() != Some(wanted.as_str());
+            if switch || changed || (dead && now >= retry) {
+                mic = None;
+                s.level.store(0, Ordering::Relaxed);
+                opened_for = Some(wanted.clone());
+                let st = match open(&wanted, s.level.clone()) {
+                    Ok(m) => {
+                        log(&format!("microfone: {}", m.name));
+                        beats = (0, now);
+                        let st = (m.name.clone(), true);
+                        mic = Some(m);
+                        st
+                    }
+                    Err(e) => {
+                        let was_down = s.status.lock().map(|x| x.0.starts_with("sem microfone")).unwrap_or(false);
+                        if !was_down {
+                            log(&format!("microfone: erro {e}"));
+                        }
+                        (format!("sem microfone ({e})"), false)
+                    }
+                };
+                if let Ok(mut x) = s.status.lock() {
+                    *x = st;
+                }
+                retry = now + Duration::from_secs(2);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        drop(mic);
+    });
+    sh
+}

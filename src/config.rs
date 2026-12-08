@@ -51,6 +51,10 @@ pub struct Config {
     pub afk_microfone: String,
     /// Ctrl+Alt+1…9 trocam para os presets 1 a 9 da lista
     pub atalhos_presets: bool,
+    /// preset em uso ("" = nenhum): o último que você usou ou salvou
+    pub preset_ativo: String,
+    /// o que você muda vai sozinho para o preset em uso
+    pub salvar_no_preset: bool,
     /// tecla do tchau (aceno) — mesmo formato da do AFK
     pub tchau_tecla: u32,
     pub tchau_mods: u32,
@@ -137,6 +141,8 @@ impl Default for Config {
             afk_mutar: true,
             afk_microfone: String::new(),
             atalhos_presets: true,
+            preset_ativo: String::new(),
+            salvar_no_preset: true,
             tchau_tecla: 0,
             tchau_mods: 0,
             bandeja: true,
@@ -172,6 +178,7 @@ const HEADER: &str = "\
 # [controle] e [teclado]: tamanho 0.3-2.5, inclinacao 0-90, giro -180 a 180, altura e lado -1 a 1
 # camera.largura/altura/fps: tamanho da webcam (dá para mudar pelo menu, aba Câmera)
 # camera.faixa: limitada ou completa | camera.matriz: 709 ou 601 (ajuste de cor)
+# preset_ativo: preset em uso | salvar_no_preset: o que você muda vai sozinho para ele
 
 ";
 
@@ -256,7 +263,15 @@ impl ConfigFile {
         std::fs::metadata(p).and_then(|m| m.modified()).ok()
     }
 
-    /// Lê o arquivo (cria com os padrões se não existir).
+    /// Cópia de segurança: a última configuração que o próprio app gravou.
+    pub fn backup_path(&self) -> PathBuf {
+        let mut p = self.path.clone().into_os_string();
+        p.push(".bak");
+        PathBuf::from(p)
+    }
+
+    /// Lê o arquivo (cria com os padrões se não existir). Se ele estiver com erro,
+    /// usa a cópia de segurança (sem apagar o seu arquivo, para você poder corrigir).
     pub fn load(&mut self) -> Config {
         match std::fs::read_to_string(&self.path) {
             Ok(s) => {
@@ -268,8 +283,18 @@ impl ConfigFile {
                         c
                     }
                     Err(e) => {
-                        self.error = Some(format!("erro no olho.toml: {}", e.message()));
-                        Config::default()
+                        let bak = std::fs::read_to_string(self.backup_path()).ok().and_then(|b| toml::from_str::<Config>(&b).ok());
+                        match bak {
+                            Some(mut c) => {
+                                c.sanitize();
+                                self.error = Some(format!("erro no olho.toml ({}); usei a cópia de segurança", e.message()));
+                                c
+                            }
+                            None => {
+                                self.error = Some(format!("erro no olho.toml: {}", e.message()));
+                                Config::default()
+                            }
+                        }
                     }
                 }
             }
@@ -304,10 +329,68 @@ impl ConfigFile {
 
     pub fn save(&mut self, c: &Config) {
         if let Ok(body) = toml::to_string_pretty(c) {
-            let _ = std::fs::write(&self.path, format!("{HEADER}{body}"));
+            let txt = format!("{HEADER}{body}");
+            if write_atomic(&self.path, &txt).is_ok() {
+                let _ = std::fs::write(self.backup_path(), &txt);
+            }
             self.mtime = Self::mtime_of(&self.path);
         }
     }
+}
+
+/// Grava sem nunca deixar o arquivo pela metade: escreve numa cópia temporária,
+/// força a ida para o disco e só então troca pelo arquivo de verdade.
+/// Se a troca falhar (ex.: antivírus segurando o arquivo), grava direto.
+pub fn write_atomic(path: &Path, txt: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut tmp = path.to_path_buf().into_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let res = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(txt.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return std::fs::write(path, txt);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------- erros
+
+/// Depois de um erro: reabre o app? `prev` = quantas vezes já se reabriu seguidas,
+/// `uptime` = segundos que esta execução durou. Devolve o novo contador, ou None para
+/// não reabrir (3 erros seguidos logo ao abrir: provavelmente vai cair de novo).
+pub fn next_restart(prev: u32, uptime: f32) -> Option<u32> {
+    if uptime >= 60.0 {
+        Some(1)
+    } else if prev < 3 {
+        Some(prev + 1)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------- estado (olho.estado)
+
+/// `olho.estado` diz para manter o microfone mudo? ("manter=1": o app caiu por erro no
+/// meio do AFK e está reabrindo; você pode estar longe do PC).
+pub fn state_keeps_muted(s: &str) -> bool {
+    s.lines().any(|l| l.trim() == "manter=1")
+}
+
+/// Qual execução do app anotou o mudo ("pid=N").
+pub fn state_pid(s: &str) -> Option<u32> {
+    s.lines().find_map(|l| l.trim().strip_prefix("pid=")).and_then(|n| n.parse().ok())
+}
+
+/// Lê o nome do microfone anotado em `olho.estado` ("mutado=NOME").
+pub fn parse_muted_state(s: &str) -> Option<String> {
+    s.lines().find_map(|l| l.trim_start_matches('\u{feff}').strip_prefix("mutado=")).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
 }
 
 // ---------------------------------------------------------------------- presets
@@ -327,6 +410,11 @@ pub fn preset_name(s: &str) -> String {
 
 fn keep_local(p: &mut Config, cur: &Config) {
     p.microfone = cur.microfone.clone();
+    // a sensibilidade é do seu microfone, não do visual
+    p.ganho = cur.ganho;
+    p.limiar = cur.limiar;
+    p.preset_ativo = cur.preset_ativo.clone();
+    p.salvar_no_preset = cur.salvar_no_preset;
     p.afk_tecla = cur.afk_tecla;
     p.afk_mods = cur.afk_mods;
     p.tchau_tecla = cur.tchau_tecla;
@@ -367,8 +455,10 @@ pub fn save_preset(dir: &Path, name: &str, cfg: &Config) -> Result<String, Strin
         return Err("Dê um nome para o preset.".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let txt = toml::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(format!("{name}.toml")), format!("# preset do Olho Estelar: {name}\n{txt}")).map_err(|e| e.to_string())?;
+    let mut c = cfg.clone();
+    c.preset_ativo.clear(); // não faz sentido dentro do próprio preset
+    let txt = toml::to_string_pretty(&c).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join(format!("{name}.toml")), &format!("# preset do Olho Estelar: {name}\n{txt}")).map_err(|e| e.to_string())?;
     Ok(name)
 }
 
@@ -380,6 +470,129 @@ pub fn apply_preset(p: &Config, cur: &Config) -> Config {
     c
 }
 
+/// As configurações atuais têm algo do visual diferente do preset?
+pub fn differs_from_preset(p: &Config, cur: &Config) -> bool {
+    apply_preset(p, cur) != *cur
+}
+
 pub fn delete_preset(dir: &Path, name: &str) -> bool {
     std::fs::remove_file(dir.join(format!("{name}.toml"))).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("olho_teste_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn reabre_depois_de_erro_mas_nao_em_loop() {
+        assert_eq!(next_restart(0, 5.0), Some(1));
+        assert_eq!(next_restart(2, 5.0), Some(3));
+        assert_eq!(next_restart(3, 5.0), None); // 4º erro seguido logo ao abrir
+        assert_eq!(next_restart(3, 600.0), Some(1)); // rodou um tempo: conta de novo
+    }
+
+    #[test]
+    fn manter_mudo_so_quando_anotado() {
+        assert!(state_keeps_muted("mutado=Mic\nmanter=1\n"));
+        assert!(state_keeps_muted("mutado=Mic\r\nmanter=1\r\n"));
+        assert!(!state_keeps_muted("mutado=Mic\n"));
+        assert_eq!(parse_muted_state("mutado=Mic\nmanter=1\n").as_deref(), Some("Mic"));
+        assert_eq!(state_pid("mutado=Mic\r\npid=4321\r\n"), Some(4321));
+        assert_eq!(state_pid("mutado=Mic\n"), None);
+    }
+
+    #[test]
+    fn le_o_microfone_anotado() {
+        assert_eq!(parse_muted_state("mutado=Stream Mix (Elgato Virtual Audio)\n").as_deref(), Some("Stream Mix (Elgato Virtual Audio)"));
+        assert_eq!(parse_muted_state("\u{feff}mutado=Mic\r\n").as_deref(), Some("Mic"));
+        assert_eq!(parse_muted_state("mutado=\n"), None);
+        assert_eq!(parse_muted_state(""), None);
+    }
+
+    #[test]
+    fn salva_inteiro_e_guarda_copia() {
+        let d = tmpdir("salvar");
+        let mut f = ConfigFile::new(d.join("olho.toml"));
+        let mut c = Config::default();
+        c.fundo = "ceu".into();
+        f.save(&c);
+        assert!(d.join("olho.toml.bak").exists());
+        assert!(!d.join("olho.toml.tmp").exists());
+        let mut g = ConfigFile::new(d.join("olho.toml"));
+        assert_eq!(g.load().fundo, "ceu");
+        assert!(g.error.is_none());
+    }
+
+    #[test]
+    fn arquivo_corrompido_usa_a_copia() {
+        let d = tmpdir("corrompido");
+        let mut f = ConfigFile::new(d.join("olho.toml"));
+        let mut c = Config::default();
+        c.fundo = "nebulosa".into();
+        f.save(&c);
+        // simula o arquivo cortado no meio (queda de energia / edição errada)
+        std::fs::write(d.join("olho.toml"), "fundo = \"neb").unwrap();
+        let mut g = ConfigFile::new(d.join("olho.toml"));
+        let got = g.load();
+        assert_eq!(got.fundo, "nebulosa");
+        assert!(g.error.as_deref().unwrap_or("").contains("cópia de segurança"));
+        // o arquivo com erro continua lá para você corrigir
+        assert_eq!(std::fs::read_to_string(d.join("olho.toml")).unwrap(), "fundo = \"neb");
+    }
+
+    #[test]
+    fn preset_guarda_zoom_mas_nao_o_microfone() {
+        let mut vertical = Config::default();
+        vertical.zoom = 1.34;
+        vertical.ganho = 3.0;
+        vertical.camera.largura = 720;
+        vertical.camera.altura = 1280;
+        let mut cur = Config::default();
+        cur.zoom = 2.38;
+        cur.ganho = 5.5;
+        cur.preset_ativo = "Horizontal".into();
+        let c = apply_preset(&vertical, &cur);
+        assert_eq!(c.zoom, 1.34);
+        assert_eq!(c.camera.altura, 1280);
+        assert_eq!(c.ganho, 5.5); // sensibilidade do mic é sua, não do preset
+        assert_eq!(c.preset_ativo, "Horizontal"); // quem troca o ativo é o app
+        assert!(!differs_from_preset(&vertical, &c));
+        let mut mexido = c.clone();
+        mexido.zoom = 1.5;
+        assert!(differs_from_preset(&vertical, &mexido));
+        let mut so_mic = c.clone();
+        so_mic.ganho = 9.0;
+        assert!(!differs_from_preset(&vertical, &so_mic)); // mudar o mic não mexe no preset
+    }
+
+    #[test]
+    fn preset_salvo_nao_guarda_o_nome_do_ativo() {
+        let d = tmpdir("preset_ativo");
+        let mut c = Config::default();
+        c.preset_ativo = "Vertical".into();
+        save_preset(&d, "Vertical", &c).unwrap();
+        let txt = std::fs::read_to_string(d.join("Vertical.toml")).unwrap();
+        assert!(txt.contains("preset_ativo = \"\""));
+        assert_eq!(list_presets(&d).len(), 1);
+    }
+
+    #[test]
+    fn sem_arquivo_comeca_do_padrao_mesmo_com_copia() {
+        // apagar o olho.toml de propósito é o jeito de resetar: não restaura da cópia
+        let d = tmpdir("resetar");
+        let mut f = ConfigFile::new(d.join("olho.toml"));
+        let mut c = Config::default();
+        c.fundo = "verde".into();
+        f.save(&c);
+        std::fs::remove_file(d.join("olho.toml")).unwrap();
+        let mut g = ConfigFile::new(d.join("olho.toml"));
+        assert_eq!(g.load().fundo, Config::default().fundo);
+    }
 }

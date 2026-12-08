@@ -47,6 +47,9 @@ pub struct InputState {
     pub mouse_dx: f32,
     pub mouse_dy: f32,
     pub wheel: f32,
+    /// a janela em foco não é um jogo em tela cheia (chat, navegador, Discord, LIVE Studio...):
+    /// letras e números não aparecem no teclado, para ninguém ler o que você digita
+    pub text_window: bool,
 }
 
 /// Teclas mostradas no modo "jogo" (lado esquerdo do teclado).
@@ -58,6 +61,19 @@ pub const GAME_KEYS: &[u16] = &[
 /// Letras, números e pontuação (o que escreve texto no chat).
 fn is_text_key(k: u16) -> bool {
     matches!(k, 0x02..=0x0D | 0x10..=0x1B | 0x1E..=0x29 | 0x2B..=0x35 | 0x56 | 0x73 | 0x7E)
+}
+
+/// A tecla acende no teclado da live? `mode`: auto, jogo ou todas; `text_window`: a janela em
+/// foco não é jogo em tela cheia; `typing`: o modo automático percebeu que você está digitando.
+pub fn key_shown(mode: &str, code: u16, text_window: bool, typing: bool) -> bool {
+    match mode {
+        "todas" => true,
+        // fora de jogo em tela cheia, letras e números nunca acendem (as mãos só fingem digitar)
+        _ if text_window && is_text_key(code) => false,
+        "jogo" => GAME_KEYS.contains(&code),
+        // automático: tudo aparece, menos letras/números enquanto você está digitando
+        _ => !(typing && is_text_key(code)),
+    }
 }
 
 /// tempo mínimo que um toque aparece apertado (s): toques rápidos de jogo duram ~50 ms,
@@ -236,13 +252,8 @@ impl PoseScene {
         }
     }
 
-    fn key_visible(&self, cfg: &Config, code: u16) -> bool {
-        match cfg.teclas.as_str() {
-            "todas" => true,
-            "jogo" => GAME_KEYS.contains(&code),
-            // automático: tudo aparece, menos letras/números enquanto você está digitando
-            _ => !(self.t < self.typing_until && is_text_key(code)),
-        }
+    fn key_visible(&self, cfg: &Config, code: u16, text_window: bool) -> bool {
+        key_shown(&cfg.teclas, code, text_window, self.t < self.typing_until)
     }
 
     /// Está escondendo as teclas porque detectou que você está digitando (modo automático).
@@ -295,7 +306,8 @@ impl PoseScene {
         if pad_act || !pad.connected {
             self.prev_pad = *pad;
         }
-        let kb_act = inp.keys.iter().any(|&k| self.key_visible(cfg, k)) || inp.mouse_btn != 0 || inp.mouse_dx.hypot(inp.mouse_dy) > 3.0;
+        // qualquer tecla conta como uso do teclado, mesmo as escondidas
+        let kb_act = !inp.keys.is_empty() || inp.mouse_btn != 0 || inp.mouse_dx.hypot(inp.mouse_dy) > 3.0;
         if pad_act {
             self.last_pad = self.t;
         }
@@ -603,7 +615,7 @@ impl PoseScene {
             if side == 1 {
                 right_used = true;
             }
-            if self.key_visible(cfg, k) {
+            if self.key_visible(cfg, k, inp.text_window) {
                 lit_keys.push(k);
                 let off = if side == 0 { off_l } else { off_r_now };
                 let f = if THUMB_KEYS.contains(&k) {
@@ -1002,4 +1014,40 @@ pub fn hand_mesh(mat: u8) -> Mesh {
         }
     }
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_shown;
+    const W: u16 = 0x11; // W (tecla de jogo)
+    const F: u16 = 0x21; // F (tecla de jogo e letra de "fazer")
+    const Y: u16 = 0x15; // Y (lado direito)
+    const SPACE: u16 = 0x39;
+    const ENTER: u16 = 0x1C;
+
+    #[test]
+    fn fora_de_jogo_nenhuma_letra_acende() {
+        for mode in ["auto", "jogo"] {
+            for k in [W, F, Y] {
+                assert!(!key_shown(mode, k, true, false), "{mode} {k:#x}");
+            }
+        }
+        // espaço e Enter não escrevem nada legível
+        assert!(key_shown("auto", SPACE, true, false));
+        assert!(key_shown("auto", ENTER, true, false));
+    }
+
+    #[test]
+    fn em_jogo_de_tela_cheia_continua_como_antes() {
+        assert!(key_shown("auto", W, false, false));
+        assert!(key_shown("auto", Y, false, false));
+        assert!(!key_shown("auto", Y, false, true)); // digitando no chat do jogo
+        assert!(key_shown("jogo", W, false, false));
+        assert!(!key_shown("jogo", Y, false, false));
+    }
+
+    #[test]
+    fn todas_mostra_tudo() {
+        assert!(key_shown("todas", F, true, true));
+    }
 }

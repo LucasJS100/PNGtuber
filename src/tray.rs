@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW,
     GetSystemMetrics, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
 const CLASS: &str = "OlhoEstelarTray";
@@ -57,7 +57,7 @@ unsafe fn add_icon(hwnd: HWND) {
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;
         d.hIcon = icon as _;
-        copy(&mut d.szTip, "Olho Estelar");
+        copy(&mut d.szTip, concat!("Olho Estelar v", env!("CARGO_PKG_VERSION")));
         Shell_NotifyIconW(NIM_ADD, &d);
     }
 }
@@ -103,6 +103,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         OPEN.store(true, Ordering::SeqCst);
         return 0;
     }
+    // o Windows está desligando ou saindo da conta: desmuta o microfone do AFK já,
+    // porque depois desta mensagem o app pode ser fechado a qualquer momento
+    if msg == WM_ENDSESSION && wp != 0 {
+        QUIT.store(true, Ordering::SeqCst);
+        crate::app::emergency_unmute();
+        return 0;
+    }
     // o Explorer reiniciou: põe o ícone de volta
     if Some(&msg) == TASKBAR_CREATED.get() {
         unsafe { add_icon(hwnd) };
@@ -138,18 +145,18 @@ pub fn start() {
     });
 }
 
-/// Balãozinho de aviso do Windows saindo do ícone.
-pub fn notify(title: &str, text: &str) {
+/// Balãozinho de aviso do Windows saindo do ícone. Devolve false se o ícone ainda não existe.
+pub fn notify(title: &str, text: &str) -> bool {
     let hwnd = HWND_TRAY.load(Ordering::SeqCst) as HWND;
     if hwnd.is_null() {
-        return;
+        return false;
     }
     let mut d = base_data(hwnd);
     d.uFlags = NIF_INFO;
     copy(&mut d.szInfoTitle, title);
     copy(&mut d.szInfo, text);
     d.dwInfoFlags = NIIF_USER;
-    unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) != 0 }
 }
 
 /// Tira o ícone (ao sair do app).

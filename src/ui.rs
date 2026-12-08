@@ -36,6 +36,8 @@ pub struct Status<'a> {
     pub mic_ok: bool,
     pub meter: f32,
     pub ms: f32,
+    /// pior quadro dos últimos segundos (ms)
+    pub worst_ms: f32,
     pub note: Option<&'a str>,
     pub mics: &'a [String],
     pub fundos: &'a [(String, String)], // (valor, rótulo)
@@ -55,6 +57,8 @@ pub struct Status<'a> {
     /// presets salvos: (nome, está em uso)
     pub presets: &'a [(String, bool)],
     pub preset_msg: Option<&'a str>,
+    /// o preset em uso tem mudanças que ainda não foram para ele
+    pub preset_changed: bool,
     pub can_undo: bool,
     /// atalhos Ctrl+Alt+1…9 ligados
     pub preset_keys: bool,
@@ -110,6 +114,20 @@ pub struct Ui {
     /// prévia em tela cheia (sem o menu)
     pub full: bool,
     full_t: u32,
+    /// lista aberta de um seletor (ex.: microfones) e o item escolhido nela
+    popup: Option<Popup>,
+    popup_new: bool,
+    popup_pick: Option<(String, usize)>,
+}
+
+/// Lista que abre por cima do menu ao clicar no meio de um seletor.
+struct Popup {
+    key: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    items: Vec<String>,
+    sel: usize,
 }
 
 fn c(rgb: [u8; 3], a: f32) -> Color {
@@ -155,6 +173,9 @@ impl Ui {
             blink: 0,
             full: false,
             full_t: 0,
+            popup: None,
+            popup_new: false,
+            popup_pick: None,
         }
     }
 
@@ -263,7 +284,70 @@ impl Ui {
     }
 
     /// Linha "Rótulo  ◀ valor ▶". Devolve -1, 0 ou +1.
+    /// Tem uma lista aberta por cima do menu?
+    #[allow(dead_code)]
+    pub fn has_popup(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    /// Seletor com lista: as setas trocam um por um e clicar no meio abre a lista inteira.
+    fn select_list(&mut self, key: &str, label: &str, items: &[String], cur: usize, y: &mut f32) -> Option<usize> {
+        let y0 = *y;
+        let value = items.get(cur).cloned().unwrap_or_default();
+        let (d, mid) = self.selector_ex(label, &value, y);
+        if let Some((k, i)) = self.popup_pick.take() {
+            if k == key {
+                return Some(i);
+            }
+            self.popup_pick = Some((k, i));
+        }
+        if mid && !items.is_empty() {
+            // a lista usa a largura toda do painel para caber nomes longos de microfone
+            self.popup = Some(Popup { key: key.into(), x: PANEL_X + 14.0, y: y0 + 30.0, w: PANEL_W - 28.0, items: items.to_vec(), sel: cur });
+            self.popup_new = true;
+            return None;
+        }
+        if d != 0 && !items.is_empty() {
+            return Some(((cur as i32 + d).rem_euclid(items.len() as i32)) as usize);
+        }
+        None
+    }
+
+    /// Desenha a lista aberta por cima de tudo e trata o clique nela.
+    fn draw_popup(&mut self) {
+        let Some(p) = self.popup.take() else { return };
+        let row = 28.0;
+        let h = row * p.items.len() as f32 + 8.0;
+        let py = if p.y + h > WIN_H as f32 - 8.0 { (WIN_H as f32 - 8.0 - h).max(8.0) } else { p.y };
+        self.rect(p.x - 2.0, py - 2.0, p.w + 4.0, h + 4.0, 9.0, c(ACCENT, 0.9));
+        self.rect(p.x, py, p.w, h, 8.0, c(BG, 1.0));
+        let mut pick = None;
+        for (i, it) in p.items.iter().enumerate() {
+            let ry = py + 4.0 + i as f32 * row;
+            let hover = self.inside(p.x, ry, p.w, row);
+            if hover || i == p.sel {
+                self.rect(p.x + 4.0, ry + 1.0, p.w - 8.0, row - 2.0, 6.0, c(if hover { TRACK } else { CARD }, 1.0));
+            }
+            self.text(it, p.x + 12.0, ry + 19.0, 13, false, if i == p.sel { ACCENT } else { TEXT }, p.w - 24.0);
+            if hover && self.input.pressed {
+                pick = Some(i);
+            }
+        }
+        let new = std::mem::take(&mut self.popup_new);
+        if let Some(i) = pick {
+            self.popup_pick = Some((p.key, i));
+        } else if new || !(self.input.pressed && !self.inside(p.x, py, p.w, h)) {
+            self.popup = Some(p); // continua aberta (o clique que abriu não fecha)
+        }
+    }
+
     fn selector(&mut self, label: &str, value: &str, y: &mut f32) -> i32 {
+        let (d, mid) = self.selector_ex(label, value, y);
+        if mid { 1 } else { d }
+    }
+
+    /// Seletor ◀ valor ▶. Devolve (-1/+1 pelas setas ou roda do mouse, clicou no meio?).
+    fn selector_ex(&mut self, label: &str, value: &str, y: &mut f32) -> (i32, bool) {
         let x = PANEL_X + 14.0;
         let h = 30.0;
         self.text(label, x, *y + 20.0, 13, false, MUTED, 96.0);
@@ -272,6 +356,7 @@ impl Ui {
         let hover = self.inside(bx, *y, bw, h);
         self.rect(bx, *y + 1.0, bw, h - 2.0, 7.0, c(if hover { TRACK } else { CARD }, 1.0));
         let mut r = 0;
+        let mut mid = false;
         let left_hit = self.inside(bx, *y, 30.0, h);
         let right_hit = self.inside(bx + bw - 30.0, *y, 30.0, h);
         self.tri(bx + 14.0, *y + h / 2.0, 7.0, true, c(if left_hit { ACCENT } else { TEXT }, 1.0));
@@ -281,15 +366,17 @@ impl Ui {
         if self.input.pressed {
             if left_hit {
                 r = -1;
-            } else if right_hit || hover {
+            } else if right_hit {
                 r = 1;
+            } else if hover {
+                mid = true;
             }
         }
         if hover && self.input.wheel != 0.0 {
             r = if self.input.wheel > 0.0 { -1 } else { 1 };
         }
         *y += h + 6.0;
-        r
+        (r, mid)
     }
 
     fn slider(&mut self, label: &str, v: &mut f32, lo: f32, hi: f32, fmt: &dyn Fn(f32) -> String, y: &mut f32) -> bool {
@@ -397,64 +484,25 @@ impl Ui {
         }
         self.full_t = 0;
 
-        // ---- prévia
-        let (px, py, pw, ph) = PREV;
-        self.rect(px - 1.0, py - 1.0, pw + 2.0, ph + 2.0, 6.0, c(TRACK, 1.0));
-        let s = (pw / cam_frame.width() as f32).min(ph / cam_frame.height() as f32);
-        let (dw, dh) = (cam_frame.width() as f32 * s, cam_frame.height() as f32 * s);
-        if let Some(r) = Rect::from_xywh(px, py, pw, ph) {
-            let mut paint = Paint::default();
-            paint.set_color(Color::from_rgba8(0, 0, 0, 255));
-            self.pix.fill_rect(r, &paint, Transform::identity(), None);
-        }
-        self.pix.draw_pixmap(
-            0,
-            0,
-            cam_frame.as_ref(),
-            &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
-            Transform::from_row(s, 0.0, 0.0, s, px + (pw - dw) / 2.0, py + (ph - dh) / 2.0),
-            None,
-        );
-
-        // ---- status embaixo da prévia
-        let mut y = py + ph + 18.0;
-        let lx = px;
-        self.rect(lx, y, pw, 128.0, 10.0, c(CARD, 1.0));
-        let dot = |ok: bool| if ok { OK } else { WARN };
-        self.rect(lx + 14.0, y + 15.0, 9.0, 9.0, 4.5, c(dot(st.cam_ok), 1.0));
-        self.text(&format!("Webcam: {}", st.cam), lx + 30.0, y + 24.0, 13, false, TEXT, pw - 140.0);
-        self.text(&format!("{:.1} ms/quadro", st.ms), lx + pw - 110.0, y + 24.0, 12, false, MUTED, 100.0);
-        self.rect(lx + 14.0, y + 41.0, 9.0, 9.0, 4.5, c(dot(st.mic_ok), 1.0));
-        self.text(&format!("Microfone: {}", st.mic), lx + 30.0, y + 50.0, 13, false, TEXT, pw - 44.0);
-        // medidor com marca do filtro de ruído
-        let (mx, my, mw) = (lx + 14.0, y + 62.0, pw - 28.0);
-        self.rect(mx, my, mw, 12.0, 6.0, c(TRACK, 1.0));
-        let talking = st.meter > cfg.limiar;
-        self.rect(mx, my, mw * st.meter.clamp(0.0, 1.0), 12.0, 6.0, c(if talking { OK } else { MUTED }, 1.0));
-        let gx = mx + mw * cfg.limiar;
-        self.rect(gx - 1.0, my - 3.0, 2.0, 18.0, 1.0, c(TEXT, 0.9));
-        if let Some(n) = st.note {
-            self.text(n, lx + 14.0, y + 92.0, 12, false, WARN, pw - 28.0);
+        // ---- prévia + status + botões
+        // câmera em pé (720x1280 etc.): prévia alta à esquerda e o resto numa coluna ao lado;
+        // câmera deitada: prévia larga em cima e o resto embaixo
+        let (fw, fh) = (cam_frame.width() as f32, cam_frame.height() as f32);
+        let (px, py) = (PREV.0, PREV.1);
+        let col_right = PREV.0 + PREV.2; // borda direita da coluna da esquerda
+        if fh > fw {
+            let ph = WIN_H as f32 - 2.0 * py;
+            let pw = (ph * fw / fh).min(PREV.2 * 0.62).round();
+            self.draw_preview(cam_frame, px, py, pw, ph);
+            let sx = px + pw + 14.0;
+            let sw = col_right - sx;
+            let y = self.draw_status(cfg, st, sx, py, sw, true);
+            self.draw_buttons(st, &mut act, sx, y + 12.0, sw, true);
         } else {
-            self.text("A marca branca é o filtro de ruído: a barra precisa passar dela quando você fala.", lx + 14.0, y + 92.0, 12, false, MUTED, pw - 28.0);
-        }
-        y += 140.0;
-        let gap = 8.0;
-        let bw = (pw - 4.0 * gap) / 5.0;
-        let bx = |i: f32| lx + i * (bw + gap);
-        let (_, held) = self.button("Testar fala", bx(0.0), y, bw, 36.0, true);
-        act.fake_talk = held;
-        if self.button("Desfazer", bx(1.0), y, bw, 36.0, false).0 && st.can_undo {
-            act.undo = true;
-        }
-        if self.button("Tela cheia", bx(2.0), y, bw, 36.0, false).0 {
-            self.full = true;
-        }
-        if self.button("Pasta de fundos", bx(3.0), y, bw, 36.0, false).0 {
-            act.open_folder = true;
-        }
-        if self.button("olho.toml", bx(4.0), y, bw, 36.0, false).0 {
-            act.open_config = true;
+            let (pw, ph) = (PREV.2, PREV.3);
+            self.draw_preview(cam_frame, px, py, pw, ph);
+            let y = self.draw_status(cfg, st, px, py + ph + 18.0, pw, false);
+            self.draw_buttons(st, &mut act, px, y + 12.0, pw, false);
         }
 
         // ---- painel de ajustes
@@ -473,6 +521,12 @@ impl Ui {
             }
         }
         let mut y = 58.0;
+        // com uma lista aberta, o resto do painel não recebe cliques (ela fica por cima)
+        let real_input = self.input;
+        if self.popup.is_some() {
+            self.input.pressed = false;
+            self.input.wheel = 0.0;
+        }
         let ch = match self.tab {
             0 => self.panel_main(cfg, st, &mut act, &mut y),
             1 => self.panel_poses(cfg, st, &mut y),
@@ -480,11 +534,126 @@ impl Ui {
             3 => self.panel_camera(cfg, st, &mut y),
             _ => self.panel_presets(cfg, st, &mut act, &mut y),
         };
+        self.input = real_input;
+        self.draw_popup();
         if ch {
             cfg.sanitize();
         }
         act.changed = ch;
         act
+    }
+
+    /// Desenha a imagem da câmera encaixada no retângulo (com faixas pretas se sobrar espaço).
+    fn draw_preview(&mut self, cam_frame: &Pixmap, px: f32, py: f32, pw: f32, ph: f32) {
+        self.rect(px - 1.0, py - 1.0, pw + 2.0, ph + 2.0, 6.0, c(TRACK, 1.0));
+        let s = (pw / cam_frame.width() as f32).min(ph / cam_frame.height() as f32);
+        let (dw, dh) = (cam_frame.width() as f32 * s, cam_frame.height() as f32 * s);
+        if let Some(r) = Rect::from_xywh(px, py, pw, ph) {
+            let mut paint = Paint::default();
+            paint.set_color(Color::from_rgba8(0, 0, 0, 255));
+            self.pix.fill_rect(r, &paint, Transform::identity(), None);
+        }
+        self.pix.draw_pixmap(
+            0,
+            0,
+            cam_frame.as_ref(),
+            &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
+            Transform::from_row(s, 0.0, 0.0, s, px + (pw - dw) / 2.0, py + (ph - dh) / 2.0),
+            None,
+        );
+    }
+
+    /// Quebra o texto em linhas que cabem na largura.
+    fn wrap(&mut self, s: &str, size: u32, max_w: f32) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut cur = String::new();
+        for w in s.split_whitespace() {
+            let cand = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+            if !cur.is_empty() && self.text_w(&cand, size, false) > max_w {
+                lines.push(std::mem::replace(&mut cur, w.to_string()));
+            } else {
+                cur = cand;
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        lines
+    }
+
+    /// Cartão de status (câmera, microfone, medidor). `narrow`: coluna estreita ao lado da
+    /// prévia vertical. Devolve onde o cartão termina.
+    fn draw_status(&mut self, cfg: &Config, st: &Status, lx: f32, y: f32, pw: f32, narrow: bool) -> f32 {
+        let dot = |ok: bool| if ok { OK } else { WARN };
+        let perf = format!("{:.1} ms · pior {:.0} ms", st.ms, st.worst_ms);
+        let note = st.note.unwrap_or("A marca branca é o filtro de ruído: a barra precisa passar dela quando você fala.");
+        let note_col = if st.note.is_some() { WARN } else { MUTED };
+        if narrow {
+            let note_lines = self.wrap(note, 12, pw - 28.0);
+            let h = 150.0 + note_lines.len() as f32 * 17.0;
+            self.rect(lx, y, pw, h, 10.0, c(CARD, 1.0));
+            self.rect(lx + 14.0, y + 15.0, 9.0, 9.0, 4.5, c(dot(st.cam_ok), 1.0));
+            self.text("Webcam", lx + 30.0, y + 24.0, 13, true, TEXT, pw - 44.0);
+            self.text(st.cam, lx + 14.0, y + 44.0, 12, false, TEXT, pw - 28.0);
+            self.text(&perf, lx + 14.0, y + 62.0, 12, false, MUTED, pw - 28.0);
+            self.rect(lx + 14.0, y + 79.0, 9.0, 9.0, 4.5, c(dot(st.mic_ok), 1.0));
+            self.text("Microfone", lx + 30.0, y + 88.0, 13, true, TEXT, pw - 44.0);
+            self.text(st.mic, lx + 14.0, y + 108.0, 12, false, TEXT, pw - 28.0);
+            let (mx, my, mw) = (lx + 14.0, y + 118.0, pw - 28.0);
+            self.meter(cfg, st, mx, my, mw);
+            let mut ty = y + 150.0;
+            for l in note_lines {
+                self.text(&l, lx + 14.0, ty, 12, false, note_col, pw - 28.0);
+                ty += 17.0;
+            }
+            return y + h;
+        }
+        self.rect(lx, y, pw, 128.0, 10.0, c(CARD, 1.0));
+        self.rect(lx + 14.0, y + 15.0, 9.0, 9.0, 4.5, c(dot(st.cam_ok), 1.0));
+        self.text(&format!("Webcam: {}", st.cam), lx + 30.0, y + 24.0, 13, false, TEXT, pw - 175.0);
+        // tempo médio de cada quadro e o pior dos últimos segundos (travadinhas)
+        let perf_w = self.text_w(&perf, 12, false);
+        self.text(&perf, lx + pw - 14.0 - perf_w, y + 24.0, 12, false, MUTED, perf_w + 2.0);
+        self.rect(lx + 14.0, y + 41.0, 9.0, 9.0, 4.5, c(dot(st.mic_ok), 1.0));
+        self.text(&format!("Microfone: {}", st.mic), lx + 30.0, y + 50.0, 13, false, TEXT, pw - 44.0);
+        self.meter(cfg, st, lx + 14.0, y + 62.0, pw - 28.0);
+        self.text(note, lx + 14.0, y + 92.0, 12, false, note_col, pw - 28.0);
+        y + 128.0
+    }
+
+    /// Medidor do microfone com a marca do filtro de ruído.
+    fn meter(&mut self, cfg: &Config, st: &Status, mx: f32, my: f32, mw: f32) {
+        self.rect(mx, my, mw, 12.0, 6.0, c(TRACK, 1.0));
+        let talking = st.meter > cfg.limiar;
+        self.rect(mx, my, mw * st.meter.clamp(0.0, 1.0), 12.0, 6.0, c(if talking { OK } else { MUTED }, 1.0));
+        let gx = mx + mw * cfg.limiar;
+        self.rect(gx - 1.0, my - 3.0, 2.0, 18.0, 1.0, c(TEXT, 0.9));
+    }
+
+    /// Botões de baixo (em linha) ou da coluna ao lado da prévia vertical (um embaixo do outro).
+    fn draw_buttons(&mut self, st: &Status, act: &mut Actions, lx: f32, y: f32, pw: f32, stacked: bool) {
+        let gap = 8.0;
+        let (bw, bh) = if stacked { (pw, 34.0) } else { ((pw - 4.0 * gap) / 5.0, 36.0) };
+        let pos = |i: f32| if stacked { (lx, y + i * (bh + gap)) } else { (lx + i * (bw + gap), y) };
+        let (x, yy) = pos(0.0);
+        let (_, held) = self.button("Testar fala", x, yy, bw, bh, true);
+        act.fake_talk = held;
+        let (x, yy) = pos(1.0);
+        if self.button("Desfazer", x, yy, bw, bh, false).0 && st.can_undo {
+            act.undo = true;
+        }
+        let (x, yy) = pos(2.0);
+        if self.button("Tela cheia", x, yy, bw, bh, false).0 {
+            self.full = true;
+        }
+        let (x, yy) = pos(3.0);
+        if self.button("Pasta de fundos", x, yy, bw, bh, false).0 {
+            act.open_folder = true;
+        }
+        let (x, yy) = pos(4.0);
+        if self.button("olho.toml", x, yy, bw, bh, false).0 {
+            act.open_config = true;
+        }
     }
 
     fn panel_main(&mut self, cfg: &mut Config, st: &Status, act: &mut Actions, yref: &mut f32) -> bool {
@@ -530,13 +699,14 @@ impl Ui {
         }
 
         self.header("Voz", &mut y);
-        let mic_label = if cfg.microfone.is_empty() { "Padrão do Windows".to_string() } else { cfg.microfone.clone() };
-        let d = self.selector("Microfone", &mic_label, &mut y);
-        if d != 0 {
-            let mut list: Vec<String> = vec![String::new()];
-            list.extend(st.mics.iter().cloned());
-            let i = list.iter().position(|m| *m == cfg.microfone).unwrap_or(0) as i32;
-            cfg.microfone = list[((i + d).rem_euclid(list.len() as i32)) as usize].clone();
+        let mut items: Vec<String> = vec!["Padrão do Windows".to_string()];
+        items.extend(st.mics.iter().cloned());
+        let cur = if cfg.microfone.is_empty() { 0 } else { st.mics.iter().position(|m| *m == cfg.microfone).map(|i| i + 1).unwrap_or(0) };
+        if cur == 0 && !cfg.microfone.is_empty() {
+            items[0] = cfg.microfone.clone(); // pedido que não está na lista agora
+        }
+        if let Some(i) = self.select_list("mic", "Microfone", &items, cur, &mut y) {
+            cfg.microfone = if i == 0 { String::new() } else { st.mics[i - 1].clone() };
             ch = true;
             act.refresh_lists = true;
         }
@@ -661,16 +831,21 @@ impl Ui {
             self.name_focus = false;
         }
         *y += 42.0;
-        for l in ["Guarda fundo, cores, reação, poses e câmera.", "Não mexe no mic nem nas teclas de atalho."] {
+        for l in ["Guarda fundo, cores, reação, poses, zoom", "e câmera. Não mexe no mic nem nos atalhos."] {
             self.text(l, x0, *y + 10.0, 12, false, MUTED, full);
             *y += 18.0;
         }
         if let Some(m) = st.preset_msg {
-            self.text(m, x0, *y + 12.0, 12, false, OK, full);
-            *y += 20.0;
+            for l in self.wrap(m, 12, full) {
+                self.text(&l, x0, *y + 12.0, 12, false, OK, full);
+                *y += 17.0;
+            }
+            *y += 3.0;
         }
         *y += 4.0;
         ch |= self.toggle("Atalhos Ctrl+Alt+1 a 9", &mut cfg.atalhos_presets, x0, *y, full);
+        *y += 34.0;
+        ch |= self.toggle("Salvar ajustes no preset em uso", &mut cfg.salvar_no_preset, x0, *y, full);
         *y += 34.0;
 
         // ---- lista
@@ -701,7 +876,9 @@ impl Ui {
                 sub = format!("Ctrl+Alt+{}", idx + 1);
             }
             if *active {
-                sub = if sub.is_empty() { "em uso".into() } else { format!("em uso · {sub}") };
+                // com "guardar mudanças" desligado, avisa que o que você mexeu não está no preset
+                let tag = if st.preset_changed && !cfg.salvar_no_preset { "em uso · alterado" } else { "em uso" };
+                sub = if sub.is_empty() { tag.into() } else { format!("{tag} · {sub}") };
             }
             let sub_w = if sub.is_empty() { 0.0 } else { self.text_w(&sub, 11, false) + 8.0 };
             self.text(name, x0 + 10.0, ry + 20.0, 13, true, TEXT, full - 24.0 - sub_w);
@@ -817,6 +994,10 @@ impl Ui {
         *y += 32.0;
         ch |= self.toggle("Abrir junto com o Windows", &mut cfg.iniciar_com_windows, x0, *y, full);
         *y += 32.0;
+        // versão do app (para saber se está com a mais nova do GitHub)
+        let v = concat!("Olho Estelar v", env!("CARGO_PKG_VERSION"));
+        let vw = self.text_w(v, 11, false);
+        self.text(v, PANEL_X + PANEL_W - 14.0 - vw, WIN_H as f32 - 28.0, 11, false, MUTED, vw + 2.0);
 
         let _ = st;
         ch
@@ -854,13 +1035,11 @@ impl Ui {
         ch |= self.toggle("Mutar o microfone no Windows", &mut cfg.afk_mutar, x0, *y, full);
         *y += 32.0;
         // qual microfone mutar: o mesmo do personagem ou outro (ex.: o físico, quando o personagem escuta uma mixagem)
-        let n = st.mics.len() as i32 + 1;
-        let cur = if cfg.afk_microfone.is_empty() { 0 } else { st.mics.iter().position(|m| m == &cfg.afk_microfone).map(|i| i as i32 + 1).unwrap_or(0) };
-        let lab = if cur == 0 { "O mesmo de Ajustes".to_string() } else { st.mics[(cur - 1) as usize].clone() };
-        let d = self.selector("Mutar", &lab, y);
-        if d != 0 {
-            let i = (cur + d).rem_euclid(n);
-            cfg.afk_microfone = if i == 0 { String::new() } else { st.mics[(i - 1) as usize].clone() };
+        let mut items: Vec<String> = vec!["O mesmo de Ajustes".to_string()];
+        items.extend(st.mics.iter().cloned());
+        let cur = if cfg.afk_microfone.is_empty() { 0 } else { st.mics.iter().position(|m| m == &cfg.afk_microfone).map(|i| i + 1).unwrap_or(0) };
+        if let Some(i) = self.select_list("afk_mic", "Mutar", &items, cur, y) {
+            cfg.afk_microfone = if i == 0 { String::new() } else { st.mics[i - 1].clone() };
             ch = true;
         }
         let m = st.afk_msg.unwrap_or("Escolha o microfone que a live usa.");
@@ -957,9 +1136,9 @@ impl Ui {
                 ch = true;
             }
             let note = match cfg.teclas.as_str() {
-                "jogo" => "Só o lado esquerdo (WASD etc.) aparece.",
-                "todas" => "Tudo aparece, até o que você digita no chat.",
-                _ => "Esconde as letras quando você digita.",
+                "jogo" => "Só o lado esquerdo (WASD etc.), em jogo de tela cheia.",
+                "todas" => "Tudo aparece, até senhas e o chat.",
+                _ => "Letras só aparecem em jogo de tela cheia.",
             };
             self.text(note, PANEL_X + 14.0, *y + 8.0, 12, false, MUTED, PANEL_W - 28.0);
             *y += 18.0;

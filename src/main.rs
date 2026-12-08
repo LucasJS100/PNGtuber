@@ -24,6 +24,16 @@ mod vcam;
 
 #[cfg(windows)]
 fn main() {
+    // modo vigia: processo pequeno que desmuta o microfone se o app for fechado no meio do AFK
+    let arg = |k: &str| std::env::args().find_map(|a| a.strip_prefix(k).and_then(|p| p.parse::<u32>().ok()));
+    if let Some(pid) = arg("--guardiao-abrir=") {
+        app::launch_guardian(pid);
+        return;
+    }
+    if let Some(pid) = arg("--guardiao=") {
+        app::run_guardian(pid);
+        return;
+    }
     app::run();
 }
 
@@ -147,7 +157,7 @@ fn main() {
         r.render(1.0 / 30.0, 0.05, false, &cfg);
         println!("img:{name:10} carga {load:.0} ms | {} ms/quadro | erro={:?}", res.join(" | "), r.img_error);
         r.frame.save_png(format!("{out}/img_{name}.png")).unwrap();
-        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.42, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None, can_undo: false, preset_keys: true };
+        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.42, ms: 3.4, worst_ms: 6.0, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None, can_undo: false, preset_keys: true, preset_changed: false };
         let t1 = Instant::now();
         let _ = ui.frame(ui::Input { x: 800.0, y: 300.0, ..Default::default() }, &r.frame, &mut cfg, &st);
         println!("   menu {:.2} ms", t1.elapsed().as_secs_f64() * 1000.0);
@@ -156,9 +166,30 @@ fn main() {
     cfg.fundo = "galaxia".into();
     let mut r = render::Renderer::new(w, h, &cfg);
     for _ in 0..30 { r.render(1.0 / 30.0, 0.05, false, &cfg); }
-    let st = ui::Status { cam: "em uso — desligue a câmera virtual do OBS", cam_ok: false, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.2, ms: 3.4, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None, can_undo: false, preset_keys: true };
+    let st = ui::Status { cam: "em uso — desligue a câmera virtual do OBS", cam_ok: false, mic: "Microfone (Wave Link Stream)", mic_ok: true, meter: 0.2, ms: 3.4, worst_ms: 6.0, note: None, mics: &mics, fundos: &fundos, pad: Some(false), raw_ok: true, pose_ms: 2.0, afk: false, afk_key: "", capturing: None, wave_key: "", hotkey_ok: true, afk_msg: None, presets: &[], preset_msg: None, can_undo: false, preset_keys: true, preset_changed: false };
     let _ = ui.frame(ui::Input { x: 900.0, y: 140.0, ..Default::default() }, &r.frame, &mut cfg, &st);
     ui.pix.save_png(format!("{out}/ui_galaxia.png")).unwrap();
+    // lista de microfones: clica no meio do seletor, passa o mouse num item e escolhe
+    ui.tab = 0;
+    let _ = ui.frame(ui::Input { x: 879.0, y: 0.0, ..Default::default() }, &r.frame, &mut cfg, &st);
+    let mut my = 0.0;
+    for yy in (150..330).step_by(4) {
+        // acha a linha do seletor de microfone clicando e vendo se a lista abriu
+        let mut u2 = ui::Ui::new();
+        u2.tab = 0;
+        let _ = u2.frame(ui::Input { x: 879.0, y: yy as f32, down: true, pressed: true, wheel: 0.0 }, &r.frame, &mut cfg.clone(), &st);
+        if u2.has_popup() {
+            my = yy as f32;
+            ui = u2;
+            break;
+        }
+    }
+    println!("lista de microfones aberta em y={my}: {}", ui.has_popup());
+    let _ = ui.frame(ui::Input { x: 879.0, y: my + 70.0, ..Default::default() }, &r.frame, &mut cfg, &st);
+    ui.pix.save_png(format!("{out}/ui_lista_mic.png")).unwrap();
+    let _ = ui.frame(ui::Input { x: 879.0, y: my + 70.0, down: true, pressed: true, wheel: 0.0 }, &r.frame, &mut cfg, &st);
+    let _ = ui.frame(ui::Input { x: 879.0, y: my + 70.0, ..Default::default() }, &r.frame, &mut cfg, &st);
+    println!("microfone escolhido na lista: {:?} (lista aberta: {})", cfg.microfone, ui.has_popup());
 }
 
 /// Quadros de teste das poses com entradas simuladas.
@@ -236,7 +267,7 @@ fn pose_test(out: &str) {
     for (tab, pose) in [(0u8, "controle"), (1, "controle"), (1, "auto"), (2, "controle"), (3, "controle"), (4, "controle")] {
         cfg.pose = pose.into();
         ui.tab = tab;
-        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Mic", mic_ok: true, meter: 0.3, ms: 4.1, note: None, mics: &mics, fundos: &fundos, pad: Some(true), raw_ok: true, pose_ms: 3.2, afk: tab == 2, afk_key: "Ctrl + F8", capturing: None, wave_key: "F9", hotkey_ok: true, afk_msg: Some("Mutado: Microfone (Wave:3)"), presets: &prs, preset_msg: Some("Preset \"Live de jogo\" salvo."), can_undo: true, preset_keys: true };
+        let st = ui::Status { cam: "ligada 1280x720 @ 30", cam_ok: true, mic: "Mic", mic_ok: true, meter: 0.3, ms: 4.1, worst_ms: 7.0, note: None, mics: &mics, fundos: &fundos, pad: Some(true), raw_ok: true, pose_ms: 3.2, afk: tab == 2, afk_key: "Ctrl + F8", capturing: None, wave_key: "F9", hotkey_ok: true, afk_msg: Some("Mutado: Microfone (Wave:3)"), presets: &prs, preset_msg: Some("Preset \"Live de jogo\" salvo."), can_undo: true, preset_keys: true, preset_changed: false };
         let _ = ui.frame(ui::Input { x: 900.0, y: 200.0, ..Default::default() }, &r.frame, &mut cfg, &st);
         ui.pix.save_png(format!("{out}/ui_{tab}_{pose}.png")).unwrap();
     }

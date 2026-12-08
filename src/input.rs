@@ -114,6 +114,41 @@ pub struct Reader {
     slot: Option<u32>,
     next_scan: Instant,
     next_check: Instant,
+    /// janela em foco: é jogo em tela cheia? (conferido 4 vezes por segundo)
+    text_window: bool,
+    next_fg: Instant,
+}
+
+/// A janela em foco ocupa o monitor inteiro (jogo em tela cheia ou sem bordas)?
+/// A área de trabalho também cobre a tela, mas não conta.
+fn foreground_fullscreen() -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+        let class = String::from_utf16_lossy(&cls[..n]);
+        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            return false;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return false;
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
 }
 
 fn axis(x: i16, y: i16) -> (f32, f32) {
@@ -129,7 +164,7 @@ fn axis(x: i16, y: i16) -> (f32, f32) {
 
 impl Reader {
     pub fn new() -> Self {
-        Reader { slot: None, next_scan: Instant::now(), next_check: Instant::now() }
+        Reader { slot: None, next_scan: Instant::now(), next_check: Instant::now(), text_window: true, next_fg: Instant::now() }
     }
 
     pub fn raw_ok(&self) -> bool {
@@ -161,6 +196,11 @@ impl Reader {
             st.mouse_dy = std::mem::take(&mut s.dy);
             st.wheel = std::mem::take(&mut s.wheel);
         }
+        if now >= self.next_fg {
+            self.next_fg = now + Duration::from_millis(250);
+            self.text_window = !foreground_fullscreen();
+        }
+        st.text_window = self.text_window;
         // controle: só procura controles desconectados a cada 2 s (a consulta é lenta)
         let mut xs: XINPUT_STATE = Default::default();
         if let Some(i) = self.slot {

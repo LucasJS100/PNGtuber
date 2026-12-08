@@ -1,10 +1,17 @@
 //! Escreve quadros NV12 na "OBS Virtual Camera" (memória compartilhada OBSVirtualCamVideo).
 //! O driver da câmera virtual vem com o OBS; o OBS em si não precisa estar aberto.
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
+    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE,
+    UnmapViewOfFile, VirtualQuery,
 };
+
+/// Última olhada numa câmera virtual que já existia: (contador de quadros, quando).
+/// Se o contador não andar entre duas tentativas, ninguém mais está mandando imagem.
+static PROBE: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
 
 const NAME: &str = "OBSVirtualCamVideo";
 const FRAME_HEADER: usize = 32;
@@ -58,11 +65,7 @@ impl VirtualCam {
             if map.is_null() {
                 return Err(OpenError::Other(format!("CreateFileMapping falhou ({})", GetLastError())));
             }
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                // outro programa (OBS, outra cópia deste app...) já está enviando imagem
-                CloseHandle(map);
-                return Err(OpenError::InUse);
-            }
+            let existed = GetLastError() == ERROR_ALREADY_EXISTS;
             let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if view.Value.is_null() {
                 CloseHandle(map);
@@ -70,6 +73,46 @@ impl VirtualCam {
             }
             let base = view.Value as *mut u8;
             let header = base as *mut Header;
+            if existed {
+                // A câmera virtual já existe. Ou outro programa está mandando imagem (OBS...),
+                // ou sobrou de uma vez em que este app fechou de repente e o programa da live
+                // ainda segura a memória antiga. No segundo caso, reaproveita.
+                let idx = (*header).write_idx.load(Ordering::Acquire);
+                let state = (*header).state.load(Ordering::Acquire);
+                let now = Instant::now();
+                let abandoned = {
+                    let mut pr = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+                    let stale = matches!(*pr, Some((i, t)) if i == idx && now - t >= Duration::from_millis(500));
+                    if !stale && state != STATE_STOPPING {
+                        *pr = Some((idx, now));
+                    }
+                    stale || state == STATE_STOPPING
+                };
+                if !abandoned {
+                    UnmapViewOfFile(view);
+                    CloseHandle(map);
+                    return Err(OpenError::InUse);
+                }
+                let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+                let got = VirtualQuery(base as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>());
+                if got == 0 || info.RegionSize < size {
+                    // pequena demais para o tamanho atual: pede para o programa da live soltar
+                    (*header).state.store(STATE_STOPPING, Ordering::Release);
+                    UnmapViewOfFile(view);
+                    CloseHandle(map);
+                    return Err(OpenError::Other("esperando o programa da live soltar a câmera antiga".into()));
+                }
+                *PROBE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                // reaproveita: só refaz o cabeçalho (os contadores continuam de onde estavam)
+                (*header).offsets = offsets;
+                (*header).kind = 0;
+                (*header).cx = w;
+                (*header).cy = h;
+                (*header).interval = 10_000_000u64 / fps.max(1) as u64;
+                (*header).state.store(STATE_STARTING, Ordering::Release);
+                return Ok(VirtualCam { map, base, header, offsets, frame_len });
+            }
+            *PROBE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             std::ptr::write_bytes(base, 0, size);
             (*header).offsets = offsets;
             (*header).kind = 0;
@@ -102,5 +145,29 @@ impl Drop for VirtualCam {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.base as *mut _ });
             CloseHandle(self.map);
         }
+    }
+}
+
+/// O driver da "OBS Virtual Camera" está instalado? Sem ele, a imagem é enviada mas nenhum
+/// programa enxerga a câmera. (O OBS registra a câmera com este identificador.)
+pub fn driver_installed() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegOpenKeyExW};
+    let key: Vec<u16> = "CLSID\\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}\\InprocServer32".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let mut h: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CLASSES_ROOT, key.as_ptr(), 0, KEY_READ, &mut h) != 0 {
+            return false;
+        }
+        // confere se o arquivo do driver ainda existe (OBS desinstalado pode deixar o registro)
+        let mut buf = [0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        let ok = RegGetValueW(h, std::ptr::null(), std::ptr::null(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut len) == 0;
+        RegCloseKey(h);
+        if !ok {
+            return true; // registrado; não deu para ler o caminho: confia no registro
+        }
+        let n = (len as usize / 2).saturating_sub(1).min(buf.len());
+        let path = String::from_utf16_lossy(&buf[..n]);
+        path.trim().is_empty() || std::path::Path::new(path.trim().trim_matches('"')).exists()
     }
 }

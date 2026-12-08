@@ -6,7 +6,8 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyNameTextW, MapVirtualKeyW, MAPVK_VK_TO_VSC_EX, MOD_ALT, MOD_CONTROL, MOD_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GetMessageW, HHOOK, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
 };
 
 // atalhos: 0 = AFK, 1 = tchau, 2..=10 = presets 1 a 9. Cada um: vk | mods << 16
@@ -41,7 +42,10 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if held(0x10) {
                     mods |= MOD_SHIFT;
                 }
-                if mods == want {
+                // presets (Ctrl+Alt+número): no teclado brasileiro/internacional o AltGr é
+                // Ctrl+Alt; com o Alt da direita apertado, deixa o símbolo (², ³, £, €...) passar
+                let altgr = slot >= 2 && held(0xA5);
+                if mods == want && !altgr {
                     // conta só a primeira descida (segurar a tecla não fica alternando)
                     if !DOWN[slot].swap(true, Ordering::Relaxed) {
                         PRESSES[slot].fetch_add(1, Ordering::SeqCst);
@@ -63,12 +67,37 @@ pub fn set_hotkey(slot: usize, vk: u32, mods: u32) {
     DOWN[slot].store(false, Ordering::SeqCst);
     if STARTED.set(()).is_ok() {
         std::thread::spawn(|| unsafe {
-            let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0);
-            OK.store(!h.is_null(), Ordering::SeqCst);
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+            // prioridade alta: o gancho precisa responder rápido mesmo com o jogo pesando a CPU
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            let mut h = install_hook();
+            // O Windows tira o gancho sem avisar se ele demorar a responder (até 1 s).
+            // Para as teclas não pararem de vez, reinstala a cada 30 s: põe o novo e só
+            // depois tira o antigo, então não fica nenhum instante sem gancho.
+            SetTimer(std::ptr::null_mut(), 0, 30_000, None);
             let mut msg: MSG = std::mem::zeroed();
-            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                if msg.message == WM_TIMER {
+                    let novo = install_hook();
+                    if !novo.is_null() {
+                        if !h.is_null() {
+                            UnhookWindowsHookEx(h);
+                        }
+                        h = novo;
+                    }
+                }
+            }
         });
     }
+}
+
+unsafe fn install_hook() -> HHOOK {
+    let h = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0) };
+    // só marca como quebrado se nunca conseguiu instalar
+    if !h.is_null() || !OK.load(Ordering::SeqCst) {
+        OK.store(!h.is_null(), Ordering::SeqCst);
+    }
+    h
 }
 
 /// O gancho de teclado está ativo?
@@ -148,13 +177,14 @@ impl Capture {
 
 /// Muta/desmuta o microfone no Windows (afeta todos os programas, inclusive a live).
 /// `wanted` = parte do nome do microfone ("" = o padrão). Devolve (nome, estava_mudo).
-pub fn set_mic_mute(wanted: &str, mute: bool) -> Result<(String, bool), String> {
+/// Com `exact`, só mexe no microfone com esse nome (nunca cai no padrão do Windows).
+pub fn set_mic_mute(wanted: &str, mute: bool, exact: bool) -> Result<(String, bool), String> {
     let wanted = wanted.to_lowercase();
     // em thread própria para não mexer no COM da thread principal
-    std::thread::spawn(move || unsafe { mute_inner(&wanted, mute) }).join().unwrap_or_else(|_| Err("falhou".into()))
+    std::thread::spawn(move || unsafe { mute_inner(&wanted, mute, exact) }).join().unwrap_or_else(|_| Err("falhou".into()))
 }
 
-unsafe fn mute_inner(wanted: &str, mute: bool) -> Result<(String, bool), String> {
+unsafe fn mute_inner(wanted: &str, mute: bool, exact: bool) -> Result<(String, bool), String> {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{eCapture, eConsole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE};
@@ -189,6 +219,7 @@ unsafe fn mute_inner(wanted: &str, mute: bool) -> Result<(String, bool), String>
         }
         let dev = match dev {
             Some(d) => d,
+            None if exact => return Err(format!("microfone \"{wanted}\" não encontrado")),
             None => en.GetDefaultAudioEndpoint(eCapture, eConsole).map_err(e)?,
         };
         let name = name_of(&dev);

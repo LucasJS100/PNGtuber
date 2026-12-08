@@ -6,8 +6,13 @@
 
 # configurações e registro pessoais
 olho.toml
+olho.toml.bak
+olho.toml.tmp
 olho.log
+olho.log.old
+olho.estado
 presets/
+*.tmp
 
 # scripts temporários de limpeza
 Limpar pasta antiga.bat

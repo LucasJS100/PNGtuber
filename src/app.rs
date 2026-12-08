@@ -7,8 +7,7 @@ use crate::render::Renderer;
 use crate::ui::{self, Input, Status, Ui};
 use crate::vcam::{OpenError, VirtualCam};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const FUNDOS: [(&str, &str); 10] = [
@@ -35,13 +34,29 @@ fn message_box(text: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONWARNING) };
 }
 
-fn single_instance() -> bool {
-    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+/// Garante uma cópia só do app. `wait`: quanto tempo esperar a cópia anterior terminar
+/// de fechar (usado quando o app se reabre sozinho depois de um erro).
+fn single_instance(wait: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows_sys::Win32::System::Threading::CreateMutexW;
     let n: Vec<u16> = "Local\\OlhoEstelarRust".encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        let h = CreateMutexW(std::ptr::null(), 0, n.as_ptr());
-        !(h.is_null() || GetLastError() == ERROR_ALREADY_EXISTS)
+    let deadline = Instant::now() + wait;
+    loop {
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, n.as_ptr());
+            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            if !h.is_null() && !exists {
+                return true; // o identificador fica aberto até o app fechar
+            }
+            if !h.is_null() {
+                // sem soltar, a outra cópia nunca "termina de fechar" para nós
+                CloseHandle(h);
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -100,14 +115,232 @@ fn bring_to_front(hwnd: *mut std::ffi::c_void) {
 
 fn log(msg: &str) {
     use std::io::Write;
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     let p = exe_dir().join("olho.log");
     if std::fs::metadata(&p).map(|m| m.len() > 200_000).unwrap_or(false) {
-        let _ = std::fs::remove_file(&p);
+        // guarda o registro anterior em olho.log.old (em vez de apagar)
+        let _ = std::fs::rename(&p, exe_dir().join("olho.log.old"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let _ = writeln!(f, "[{secs}] {msg}");
+        let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut t) };
+        let _ = writeln!(
+            f,
+            "[{:04}-{:02}-{:02} {:02}:{:02}:{:02}] {msg}",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+        );
     }
+}
+
+// ---------------------------------------------------------------- erros
+// O app é compilado para fechar na hora em qualquer erro interno. Antes de fechar, este
+// gancho anota o erro no olho.log, desmuta o microfone do AFK, tira o ícone da bandeja e
+// abre o app de novo (a câmera virtual volta sozinha no programa da live).
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+static STARTED_AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// a janela estava aberta? (para reabrir do mesmo jeito)
+static WINDOW_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// estava no AFK? (reabre ainda no AFK)
+static AFK_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Quantas vezes seguidas o app já se reabriu sozinho (argumento --reiniciado=N).
+fn restart_count() -> u32 {
+    std::env::args().find_map(|a| a.strip_prefix("--reiniciado=").and_then(|n| n.parse().ok())).unwrap_or(0)
+}
+
+fn install_crash_handler() {
+    let _ = STARTED_AT.set(Instant::now());
+    let restarts = restart_count();
+    std::panic::set_hook(Box::new(move |info| {
+        let p = info.payload();
+        let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "erro desconhecido".into());
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let th = std::thread::current().name().unwrap_or("sem nome").to_string();
+        log(&format!("ERRO (v{VERSION}): {msg} — em {at}, thread {th}"));
+        // o microfone do AFK continua mudo de propósito (você pode estar longe do PC):
+        // avisa o vigia para não desmutar; a cópia nova continua no AFK
+        if let Some(n) = muted_left_behind() {
+            let _ = std::fs::write(state_path(), format!("mutado={n}\npid={}\nmanter=1\n", std::process::id()));
+        }
+        crate::tray::remove();
+        let up = STARTED_AT.get().map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+        match crate::config::next_restart(restarts, up) {
+            Some(n) => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let mut c = std::process::Command::new(exe);
+                    c.arg(format!("--reiniciado={n}"));
+                    if !WINDOW_SHOWN.load(Ordering::Relaxed) {
+                        c.arg("--bandeja");
+                    }
+                    if AFK_NOW.load(Ordering::Relaxed) {
+                        c.arg("--afk");
+                    }
+                    match c.spawn() {
+                        Ok(_) => log("reabrindo o app sozinho"),
+                        Err(e) => log(&format!("não consegui reabrir o app: {e}")),
+                    }
+                }
+            }
+            None => {
+                log("vários erros seguidos logo ao abrir: não vou reabrir sozinho");
+                message_box("O Olho Estelar fechou por um erro várias vezes seguidas.\nOs detalhes estão no arquivo olho.log, na pasta do app.");
+            }
+        }
+        // fecha já, sem a janela de "parou de funcionar" do Windows segurando o app aberto
+        // (a câmera virtual fica com o último quadro até a cópia nova assumir)
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            TerminateProcess(GetCurrentProcess(), 3);
+        }
+    }));
+}
+
+// ---------------------------------------------------------------- microfone mutado pelo AFK
+// O AFK muta o microfone no próprio Windows, e o Windows guarda esse mudo até depois de
+// reiniciar. Para nunca deixar o microfone mudo por acidente (app fechado por erro, pelo
+// Gerenciador de Tarefas ou com o PC desligando no meio do AFK), o app anota aqui qual
+// microfone ele mutou e desfaz isso na próxima vez que abrir.
+
+fn state_path() -> std::path::PathBuf {
+    exe_dir().join("olho.estado")
+}
+
+/// Anota (ou apaga, com None) o microfone que o AFK deixou mudo.
+fn remember_muted(name: Option<&str>) {
+    let p = state_path();
+    match name {
+        Some(n) => {
+            let _ = std::fs::write(&p, format!("mutado={n}\npid={}\n", std::process::id()));
+        }
+        None => {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
+/// Microfone que ficou mudo pelo AFK numa execução anterior, se houver.
+fn muted_left_behind() -> Option<String> {
+    crate::config::parse_muted_state(&std::fs::read_to_string(state_path()).ok()?)
+}
+
+/// Chama o vigia: uma cópia pequena do app, sem janela, que espera este app fechar.
+/// Se ele for fechado de repente no meio do AFK (Gerenciador de Tarefas, por exemplo),
+/// o vigia desmuta o microfone na hora. Ele aparece como um segundo "Olho Estelar" no
+/// Gerenciador de Tarefas enquanto você está no AFK e sai sozinho quando o AFK acaba.
+fn spawn_guardian() {
+    // abre por um intermediário que fecha logo em seguida: assim o vigia não fica
+    // "pendurado" no app e "Finalizar tarefa" no app não leva o vigia junto
+    // (numa thread, para abrir processos não atrasar nenhum quadro da câmera)
+    std::thread::spawn(|| {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg(format!("--guardiao-abrir={}", std::process::id())).spawn();
+        }
+    });
+}
+
+/// Intermediário (--guardiao-abrir=PID): abre o vigia e fecha.
+pub fn launch_guardian(pid: u32) {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg(format!("--guardiao={pid}")).spawn();
+    }
+}
+
+/// O mudo anotado é desta execução do app?
+fn state_is_from(s: &str, pid: u32) -> bool {
+    crate::config::parse_muted_state(s).is_some() && crate::config::state_pid(s) == Some(pid)
+}
+
+/// Modo vigia (--guardiao=PID): espera o app fechar. Se ele deixou o microfone mudo e
+/// não foi um reinício por erro, desmuta. Se o AFK acabar normalmente, só sai.
+pub fn run_guardian(pid: u32) {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if h.is_null() {
+        return;
+    }
+    let closed = loop {
+        match unsafe { WaitForSingleObject(h, 1000) } {
+            WAIT_OBJECT_0 => break true,
+            WAIT_TIMEOUT => {
+                // o AFK acabou (ou outra execução assumiu): nada para vigiar
+                let s = std::fs::read_to_string(state_path()).unwrap_or_default();
+                if !state_is_from(&s, pid) {
+                    break false;
+                }
+            }
+            _ => break false,
+        }
+    };
+    unsafe { CloseHandle(h) };
+    if !closed {
+        return;
+    }
+    let s = std::fs::read_to_string(state_path()).unwrap_or_default();
+    if !state_is_from(&s, pid) || crate::config::state_keeps_muted(&s) {
+        return; // já desmutou, ou caiu por erro e está reabrindo no AFK (continua mudo)
+    }
+    let Some(name) = crate::config::parse_muted_state(&s) else { return };
+    match crate::afk::set_mic_mute(&name, false, true) {
+        Ok((n, _)) => {
+            remember_muted(None);
+            log(&format!("o app foi fechado no meio do AFK: o vigia desmutou o microfone ({n})"));
+        }
+        Err(e) => log(&format!("o app foi fechado no meio do AFK e o vigia não conseguiu desmutar {name}: {e}")),
+    }
+}
+
+/// Desmuta já (com limite de tempo) o microfone que o AFK tinha mutado.
+/// Usado quando o Windows está desligando ou saindo da conta.
+pub fn emergency_unmute() {
+    let Some(name) = muted_left_behind() else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::afk::set_mic_mute(&name, false, true));
+    });
+    if let Ok(Ok((n, _))) = rx.recv_timeout(Duration::from_secs(2)) {
+        remember_muted(None);
+        log(&format!("microfone desmutado antes de fechar: {n}"));
+    }
+}
+
+/// Mensagem ao trocar de preset. Se o tamanho da câmera mudou, o programa da live ainda
+/// está com o tamanho antigo combinado e a imagem pode chegar esticada até religar a câmera.
+fn preset_text(name: &str, cfg: &Config, resized: bool) -> String {
+    if resized {
+        format!(
+            "Usando \"{name}\". A câmera mudou para {}x{}: se a imagem ficar esticada, desligue e ligue a câmera no programa da live.",
+            cfg.camera.largura, cfg.camera.altura
+        )
+    } else {
+        format!("Usando \"{name}\".")
+    }
+}
+
+/// Grava o olho.toml e leva as mudanças do visual para o preset em uso (se essa opção
+/// estiver ligada). Assim o zoom e o resto que você ajusta ficam guardados no preset.
+fn save_config(file: &mut ConfigFile, cfg: &mut Config, presets: &mut Vec<(String, Config)>, dir: &std::path::Path) {
+    if !cfg.preset_ativo.is_empty() {
+        match presets.iter().find(|p| p.0 == cfg.preset_ativo) {
+            // o arquivo do preset sumiu (apagado por fora): não há mais preset em uso
+            None => cfg.preset_ativo.clear(),
+            Some((n, p)) => {
+                if cfg.salvar_no_preset && crate::config::differs_from_preset(p, cfg) {
+                    let n = n.clone();
+                    match crate::config::save_preset(dir, &n, cfg) {
+                        Ok(_) => {
+                            *presets = crate::config::list_presets(dir);
+                            log(&format!("preset \"{n}\" atualizado com as mudanças"));
+                        }
+                        Err(e) => log(&format!("não consegui atualizar o preset \"{n}\": {e}")),
+                    }
+                }
+            }
+        }
+    }
+    file.save(cfg);
 }
 
 fn fundos_list(images: &[(String, std::path::PathBuf)]) -> Vec<(String, String)> {
@@ -119,13 +352,15 @@ fn fundos_list(images: &[(String, std::path::PathBuf)]) -> Vec<(String, String)>
 }
 
 pub fn run() {
-    if !single_instance() {
+    let restarted = restart_count() > 0;
+    if !single_instance(if restarted { Duration::from_secs(10) } else { Duration::ZERO }) {
         // já está rodando (talvez escondido na bandeja): mostra a janela dele
         if !crate::tray::wake_existing() {
             message_box("O Olho Estelar já está aberto.");
         }
         return;
     }
+    install_crash_handler();
     unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
 
     let dir = exe_dir();
@@ -145,15 +380,21 @@ pub fn run() {
 
     let mut cam: Option<VirtualCam> = None;
     let mut cam_status = String::from("iniciando");
+    // o driver da OBS Virtual Camera existe? (sem ele, nenhum programa vê a câmera)
+    let mut vcam_driver = crate::vcam::driver_installed();
+    let mut vcam_driver_check = Instant::now() + Duration::from_secs(15);
+    if !vcam_driver {
+        log("OBS Virtual Camera não está instalada: instale o OBS Studio");
+    }
     let mut cam_retry = Instant::now();
 
-    let rms = Arc::new(AtomicU32::new(0));
-    let mut mic: Option<audio::Mic> = None;
-    let mut mic_status = String::new();
-    let mut mic_retry = Instant::now();
-    let mut mic_wanted = cfg.microfone.clone();
+    // microfone: tudo numa thread própria (ver audio::start_worker)
     let mut mics = audio::list_names();
-    let mut mic_beats = (0u32, Instant::now()); // último contador visto e quando mudou
+    let micw = audio::start_worker(cfg.microfone.clone(), mics.clone(), log);
+    let rms = micw.level.clone();
+    let mut mic_wanted = cfg.microfone.clone();
+    let mut mic_status = String::new();
+    let mut mic_ok = false;
 
     // janela com prévia + menu
     let mut ui = if cfg.camera.previa { Some(Ui::new()) } else { None };
@@ -170,8 +411,18 @@ pub fn run() {
     // ícone na área de notificação (fechar a janela deixa o app rodando lá)
     crate::tray::start();
     let mut tray_told = false;
+    // avisos que esperam o ícone da bandeja ficar pronto
+    let mut notices: Vec<(String, String)> = Vec::new();
+    let mut next_notice = Instant::now();
+    // o AFK deixou um microfone mudo da última vez (app fechou no meio): desmuta.
+    // Tenta por até 1 minuto, porque logo depois de ligar o PC o microfone pode ainda não existir.
+    let mut unmute_pending: Option<(String, u32, Instant)> = muted_left_behind().map(|n| (n, 0, Instant::now()));
 
-    log(&format!("início: {w}x{h} @ {fps} fps, fundo {}, microfones: {:?}, imagens: {}", cfg.fundo, mics, renderer.images.len()));
+    log(&format!("início v{VERSION}: {w}x{h} @ {fps} fps, fundo {}, microfones: {:?}, imagens: {}", cfg.fundo, mics, renderer.images.len()));
+    if restarted {
+        let extra = if std::env::args().any(|a| a == "--afk") { " Você continua no AFK." } else { "" };
+        notices.push(("O Olho Estelar reabriu sozinho".into(), format!("Ele fechou por causa de um erro e voltou.{extra} Os detalhes ficaram no olho.log.")));
+    }
     let test_secs: Option<f32> = std::env::var("OLHO_TEST_SECS").ok().and_then(|v| v.parse().ok());
     let start = Instant::now();
     let mut next = Instant::now();
@@ -182,6 +433,9 @@ pub fn run() {
     let mut last_ui = Instant::now() - Duration::from_secs(1);
     let mut dirty_since: Option<Instant> = None;
     let mut render_ms = 0.0f32;
+    // pior quadro dos últimos 5 s (todo o trabalho do quadro, não só o desenho)
+    let (mut worst_win, mut worst_ms, mut worst_reset) = (0.0f32, 0.0f32, Instant::now() + Duration::from_secs(5));
+    let mut next_slow_log = Instant::now();
     // troca de tamanho/FPS da câmera: espera os valores pararem de mudar um instante
     let mut size_pending: Option<Instant> = None;
     let mut was_down = false;
@@ -191,17 +445,32 @@ pub fn run() {
     // presets salvos (pasta presets/ ao lado do .exe)
     let preset_dir = dir.join("presets");
     let mut presets = crate::config::list_presets(&preset_dir);
+    if !cfg.preset_ativo.is_empty() && !presets.iter().any(|p| p.0 == cfg.preset_ativo) {
+        cfg.preset_ativo.clear(); // o preset em uso foi apagado com o app fechado
+    }
     let mut preset_msg: Option<(String, Instant)> = None;
     // AFK
     let mut afk = false;
     let mut afk_seen = crate::afk::presses(0);
     let mut wave_seen = crate::afk::presses(1);
     let mut afk_muted: Option<(String, bool)> = None; // (microfone, estava_mudo antes) quando nós mutamos
-    // microfone: confere de tempos em tempos se trocou/voltou
-    let mut mic_check = Instant::now() + Duration::from_secs(4);
+    if std::env::args().any(|a| a == "--afk") {
+        // reaberto depois de um erro no meio do AFK: continua AFK, com o microfone ainda mudo
+        afk = true;
+        renderer.afk = true;
+        if let Some(n) = muted_left_behind() {
+            remember_muted(Some(&n)); // anota com o número desta execução e tira o "manter"
+            spawn_guardian();
+            afk_muted = Some((n, false));
+        }
+        unmute_pending = None;
+        log("continuando no AFK depois de reabrir");
+    }
     // câmera: avisa na bandeja quando cai e quando volta
     let mut cam_was_ok = false;
     let mut cam_warned = false;
+    // fechar e reabrir de propósito (mudança de tamanho) não é "cair": sem aviso nesse tempo
+    let mut cam_quiet_until = Instant::now();
     let mut afk_msg: Option<String> = None;
     // captura de tecla: (0 = AFK, 1 = tchau)
     let mut capture: Option<(usize, crate::afk::Capture)> = None;
@@ -209,7 +478,7 @@ pub fn run() {
     crate::afk::set_hotkey(0, hk[0].0, hk[0].1);
     crate::afk::set_hotkey(1, hk[1].0, hk[1].1);
     // Ctrl+Alt+1…9 → presets
-    let mut preset_keys_on: Option<bool> = None;
+    let mut preset_keys_on: Option<(bool, usize)> = None; // (ligado, quantos presets)
     let mut preset_seen = [0u32; 9];
     // desfazer: guarda o visual antes de cada "rodada" de mudanças
     let mut undo: Vec<crate::config::Config> = Vec::new();
@@ -242,64 +511,37 @@ pub fn run() {
                 }
             }
             cam_retry = now + Duration::from_secs(2);
-            if cam.is_none() && cam_was_ok && !cam_warned {
+            if cam.is_none() && cam_was_ok && !cam_warned && now >= cam_quiet_until {
                 cam_warned = true;
                 crate::tray::notify("A câmera virtual caiu", &format!("Câmera: {cam_status}. Vou tentando religar sozinho."));
             }
         }
 
-        // ---- microfone
-        // o microfone só é considerado "caído" se parar de mandar áudio por 3 s
-        let mic_dead = match mic.as_ref() {
-            None => true,
-            Some(m) => {
-                let b = m.beats.load(Ordering::Relaxed);
-                if b != mic_beats.0 {
-                    mic_beats = (b, now);
-                }
-                if now - mic_beats.1 > Duration::from_secs(3) {
-                    let err = m.last_err.lock().ok().and_then(|e| e.clone()).unwrap_or_default();
-                    log(&format!("microfone parou de mandar áudio; reabrindo ({err})"));
-                    true
-                } else {
-                    false
-                }
-            }
-        };
-        // a cada 4 s: se o microfone pedido voltou (ou o padrão do Windows mudou), troca para ele
-        let mut mic_switch = false;
-        if now >= mic_check {
-            mic_check = now + Duration::from_secs(4);
-            if let (Some(m), Some(best)) = (mic.as_ref(), audio::resolve(&cfg.microfone)) {
-                if best != m.name {
-                    log(&format!("microfone mudou: {} -> {best}", m.name));
-                    mic_switch = true;
-                }
-            }
-            let l = audio::list_names();
-            if l != mics {
-                mics = l;
+        if !vcam_driver && now >= vcam_driver_check {
+            vcam_driver_check = now + Duration::from_secs(15);
+            vcam_driver = crate::vcam::driver_installed();
+            if vcam_driver {
+                log("OBS Virtual Camera encontrada");
             }
         }
-        if mic_switch || ((mic_dead || mic_wanted != cfg.microfone) && (now >= mic_retry || mic_wanted != cfg.microfone)) {
-            mic = None;
-            rms.store(0, Ordering::Relaxed);
+
+        // ---- microfone (a thread do microfone faz o trabalho pesado)
+        if mic_wanted != cfg.microfone {
             mic_wanted = cfg.microfone.clone();
-            match audio::open(&cfg.microfone, rms.clone()) {
-                Ok(m) => {
-                    log(&format!("microfone: {}", m.name));
-                    mic_status = m.name.clone();
-                    mic_beats = (0, now);
-                    mic = Some(m);
-                }
-                Err(e) => {
-                    if !mic_status.starts_with("sem microfone") {
-                        log(&format!("microfone: erro {e}"));
-                    }
-                    mic_status = format!("sem microfone ({e})")
-                }
+            if let Ok(mut w) = micw.wanted.lock() {
+                *w = mic_wanted.clone();
             }
-            mic_retry = now + Duration::from_secs(2);
+        }
+        if let Ok(st) = micw.status.lock() {
+            if st.0 != mic_status {
+                mic_status = st.0.clone();
+            }
+            mic_ok = st.1;
+        }
+        if let Ok(n) = micw.names.lock() {
+            if *n != mics {
+                mics = n.clone();
+            }
         }
 
         // ---- config e pasta de fundos
@@ -355,7 +597,7 @@ pub fn run() {
                 win = None;
                 log("janela fechada: continua rodando na bandeja");
                 if dirty_since.take().is_some() {
-                    file.save(&cfg);
+                    save_config(&mut file, &mut cfg, &mut presets, &preset_dir);
                 }
                 if !tray_told {
                     tray_told = true;
@@ -365,6 +607,9 @@ pub fn run() {
                 break;
             }
         }
+
+        WINDOW_SHOWN.store(win.is_some(), Ordering::Relaxed);
+        AFK_NOW.store(afk, Ordering::Relaxed);
 
         // ---- janela: mouse e teclas
         let mut fake = fake_ui;
@@ -392,8 +637,11 @@ pub fn run() {
             let mut changed = false;
             let keys = if typing { Vec::new() } else { wn.get_keys_pressed(KeyRepeat::Yes) };
             let ctrl = wn.is_key_down(Key::LeftCtrl) || wn.is_key_down(Key::RightCtrl);
+            let shift = wn.is_key_down(Key::LeftShift) || wn.is_key_down(Key::RightShift);
             for k in keys {
                 match k {
+                    // teste: força um erro para conferir que o app se reabre sozinho
+                    Key::F12 if ctrl && shift => panic!("teste de erro (Ctrl+Shift+F12)"),
                     Key::Z if ctrl => {
                         if let Some(c) = undo.pop() {
                             cfg = c;
@@ -482,8 +730,13 @@ pub fn run() {
             log(if afk { "AFK ligado" } else { "AFK desligado" });
             if afk && cfg.afk_mutar {
                 let alvo = if cfg.afk_microfone.is_empty() { cfg.microfone.clone() } else { cfg.afk_microfone.clone() };
-                match crate::afk::set_mic_mute(&alvo, true) {
+                match crate::afk::set_mic_mute(&alvo, true, false) {
                     Ok((name, was)) => {
+                        if !was {
+                            // anota antes de qualquer outra coisa e chama o vigia
+                            remember_muted(Some(&name));
+                            spawn_guardian();
+                        }
                         afk_muted = Some((name.clone(), was));
                         afk_msg = Some(format!("Mutado: {name}"));
                     }
@@ -491,12 +744,48 @@ pub fn run() {
                 }
             } else if !afk {
                 if let Some((name, was)) = afk_muted.take() {
-                    if !was {
-                        let _ = crate::afk::set_mic_mute(&name, false);
+                    let res = if was { Ok((name.clone(), true)) } else { crate::afk::set_mic_mute(&name, false, true) };
+                    match res {
+                        Ok(_) => {
+                            remember_muted(None);
+                            afk_msg = Some("Microfone desmutado.".into());
+                        }
+                        Err(e) => {
+                            // fica anotado: tenta de novo daqui a pouco
+                            log(&format!("não consegui desmutar {name}: {e}"));
+                            afk_msg = Some(format!("Não consegui desmutar: {e}"));
+                            unmute_pending = Some((name, 0, now + Duration::from_secs(5)));
+                        }
                     }
-                    afk_msg = Some("Microfone desmutado.".into());
                 }
             }
+        }
+        // desmuta o que ficou mudo (execução anterior que fechou no AFK, ou falha ao voltar)
+        if !afk {
+            if let Some((name, tries, at)) = unmute_pending.take() {
+                if now < at {
+                    unmute_pending = Some((name, tries, at));
+                } else {
+                    match crate::afk::set_mic_mute(&name, false, true) {
+                        Ok((n, _)) => {
+                            remember_muted(None);
+                            log(&format!("microfone que tinha ficado mudo pelo AFK foi desmutado: {n}"));
+                            notices.push(("Microfone desmutado".into(), format!("\"{n}\" tinha ficado mudo pelo AFK quando o app fechou.")));
+                        }
+                        Err(_) if tries < 11 => unmute_pending = Some((name, tries + 1, now + Duration::from_secs(5))),
+                        Err(e) => {
+                            // desiste por agora (fica anotado para a próxima vez que o app abrir)
+                            log(&format!("não consegui desmutar {name}: {e}"));
+                            notices.push(("Confira o seu microfone".into(), format!("\"{name}\" pode estar mudo no Windows: {e}")));
+                        }
+                    }
+                }
+            }
+        }
+        // um aviso por vez (o Windows só mostra o último balão)
+        if !notices.is_empty() && now >= next_notice && crate::tray::notify(&notices[0].0, &notices[0].1) {
+            notices.remove(0);
+            next_notice = now + Duration::from_secs(6);
         }
 
         // ---- ajuste de cor mudou (pelo menu ou pelo arquivo)
@@ -506,10 +795,11 @@ pub fn run() {
         }
 
         // ---- atalhos de preset (Ctrl+Alt+1…9)
-        if preset_keys_on != Some(cfg.atalhos_presets) && capture.is_none() {
-            preset_keys_on = Some(cfg.atalhos_presets);
+        // só pega Ctrl+Alt+N dos presets que existem (os outros números ficam livres)
+        if preset_keys_on != Some((cfg.atalhos_presets, presets.len())) && capture.is_none() {
+            preset_keys_on = Some((cfg.atalhos_presets, presets.len()));
             for i in 0..9 {
-                let (vk, mods) = if cfg.atalhos_presets { (0x31 + i as u32, 0x0002 | 0x0001) } else { (0, 0) };
+                let (vk, mods) = if cfg.atalhos_presets && i < presets.len() { (0x31 + i as u32, 0x0002 | 0x0001) } else { (0, 0) };
                 crate::afk::set_hotkey(2 + i, vk, mods);
                 preset_seen[i] = crate::afk::presses(2 + i);
             }
@@ -518,13 +808,22 @@ pub fn run() {
             let p = crate::afk::presses(2 + i);
             if p != preset_seen[i] {
                 preset_seen[i] = p;
+                if i < presets.len() {
+                    // guarda no preset atual o que ainda não foi salvo antes de trocar
+                    if dirty_since.take().is_some() {
+                        save_config(&mut file, &mut cfg, &mut presets, &preset_dir);
+                    }
+                }
                 if let Some((n, pc)) = presets.get(i) {
+                    let size_before = (cfg.camera.largura, cfg.camera.altura);
                     cfg = crate::config::apply_preset(pc, &cfg);
+                    cfg.preset_ativo = n.clone();
                     dirty_since = Some(now);
-                    preset_msg = Some((format!("Usando \"{n}\"."), now));
+                    let resized = size_before != (cfg.camera.largura, cfg.camera.altura);
+                    preset_msg = Some((preset_text(n, &cfg, resized), now));
                     log(&format!("preset por atalho: {n}"));
-                    if win.is_none() {
-                        crate::tray::notify("Preset trocado", &format!("Usando \"{n}\"."));
+                    if win.is_none() || resized {
+                        crate::tray::notify("Preset trocado", &preset_text(n, &cfg, resized));
                     }
                 }
             }
@@ -557,6 +856,7 @@ pub fn run() {
                 nv12 = vec![0u8; (w * h * 3 / 2) as usize];
                 cam = None; // fecha a câmera virtual e abre de novo já no tamanho novo
                 cam_retry = now;
+                cam_quiet_until = now + Duration::from_secs(8);
                 log(&format!("câmera: novo tamanho {w}x{h} @ {fps} fps"));
             }
         } else {
@@ -590,18 +890,22 @@ pub fn run() {
                 };
                 let afk_key_name = if cfg.afk_tecla == 0 { String::new() } else { crate::afk::key_name(cfg.afk_tecla, cfg.afk_mods) };
                 let wave_key_name = if cfg.tchau_tecla == 0 { String::new() } else { crate::afk::key_name(cfg.tchau_tecla, cfg.tchau_mods) };
-                let preset_rows: Vec<(String, bool)> =
-                    presets.iter().map(|(n, p)| (n.clone(), crate::config::apply_preset(p, &cfg) == cfg)).collect();
-                if preset_msg.as_ref().map(|m| m.1.elapsed() > Duration::from_secs(4)).unwrap_or(false) {
+                let preset_rows: Vec<(String, bool)> = presets.iter().map(|(n, _)| (n.clone(), *n == cfg.preset_ativo)).collect();
+                // o preset em uso tem mudanças que ainda não foram para ele?
+                let preset_changed = presets.iter().find(|p| p.0 == cfg.preset_ativo).map(|(_, p)| crate::config::differs_from_preset(p, &cfg)).unwrap_or(false);
+                // mensagens longas (aviso da câmera) ficam mais tempo na tela
+                if preset_msg.as_ref().map(|m| m.1.elapsed() > Duration::from_secs(if m.0.len() > 60 { 10 } else { 4 })).unwrap_or(false) {
                     preset_msg = None;
                 }
+                let cam_shown = if vcam_driver { cam_status.clone() } else { "falta instalar o OBS Studio (driver da câmera)".to_string() };
                 let st = Status {
-                    cam: &cam_status,
-                    cam_ok: cam.is_some(),
+                    cam: &cam_shown,
+                    cam_ok: cam.is_some() && vcam_driver,
                     mic: &mic_status,
-                    mic_ok: mic.is_some(),
+                    mic_ok,
                     meter: renderer.meter,
                     ms: render_ms,
+                    worst_ms,
                     note: note.as_deref(),
                     mics: &mics,
                     fundos: &fundos,
@@ -618,6 +922,7 @@ pub fn run() {
                     can_undo: !undo.is_empty(),
                     preset_keys: cfg.atalhos_presets,
                     preset_msg: preset_msg.as_ref().map(|m| m.0.as_str()),
+                    preset_changed,
                 };
                 u.chars.extend(typed_chars());
                 let mut act = u.frame(input, &renderer.frame, &mut cfg, &st);
@@ -630,16 +935,26 @@ pub fn run() {
                 }
                 if let Some(n) = act.preset_save.take() {
                     match crate::config::save_preset(&preset_dir, &n, &cfg) {
-                        Ok(n) => preset_msg = Some((format!("Preset \"{n}\" salvo."), now)),
+                        Ok(n) => {
+                            preset_msg = Some((format!("Preset \"{n}\" salvo e em uso."), now));
+                            cfg.preset_ativo = n;
+                            dirty_since = Some(now);
+                        }
                         Err(e) => preset_msg = Some((format!("Não consegui salvar: {e}"), now)),
                     }
                     presets = crate::config::list_presets(&preset_dir);
                 }
                 if let Some(n) = act.preset_apply.take() {
+                    if dirty_since.take().is_some() {
+                        save_config(&mut file, &mut cfg, &mut presets, &preset_dir);
+                    }
                     if let Some((_, p)) = presets.iter().find(|p| p.0 == n) {
+                        let size_before = (cfg.camera.largura, cfg.camera.altura);
                         cfg = crate::config::apply_preset(p, &cfg);
+                        cfg.preset_ativo = n.clone();
                         dirty_since = Some(now);
-                        preset_msg = Some((format!("Usando \"{n}\"."), now));
+                        let resized = size_before != (cfg.camera.largura, cfg.camera.altura);
+                        preset_msg = Some((preset_text(&n, &cfg, resized), now));
                         log(&format!("preset aplicado: {n}"));
                     }
                 }
@@ -652,7 +967,11 @@ pub fn run() {
                 }
                 if let Some(n) = act.preset_overwrite.take() {
                     match crate::config::save_preset(&preset_dir, &n, &cfg) {
-                        Ok(n) => preset_msg = Some((format!("Preset \"{n}\" atualizado."), now)),
+                        Ok(n) => {
+                            preset_msg = Some((format!("Preset \"{n}\" atualizado e em uso."), now));
+                            cfg.preset_ativo = n;
+                            dirty_since = Some(now);
+                        }
                         Err(e) => preset_msg = Some((format!("Não consegui salvar: {e}"), now)),
                     }
                     presets = crate::config::list_presets(&preset_dir);
@@ -660,6 +979,10 @@ pub fn run() {
                 if let Some(n) = act.preset_delete.take() {
                     crate::config::delete_preset(&preset_dir, &n);
                     presets = crate::config::list_presets(&preset_dir);
+                    if cfg.preset_ativo == n {
+                        cfg.preset_ativo.clear();
+                        dirty_since = Some(now);
+                    }
                     preset_msg = Some((format!("Preset \"{n}\" apagado."), now));
                 }
                 if act.wave {
@@ -691,10 +1014,10 @@ pub fn run() {
                     dirty_since = Some(now);
                 }
                 if act.refresh_lists {
-                    mics = audio::list_names();
+                    micw.refresh.store(true, Ordering::Relaxed);
                 }
                 if act.open_config {
-                    file.save(&cfg);
+                    save_config(&mut file, &mut cfg, &mut presets, &preset_dir);
                     let _ = std::process::Command::new("notepad.exe").arg(&file.path).spawn();
                 }
                 if act.open_folder {
@@ -708,9 +1031,22 @@ pub fn run() {
         }
         if let Some(t0) = dirty_since {
             if now - t0 > Duration::from_millis(800) {
-                file.save(&cfg);
+                save_config(&mut file, &mut cfg, &mut presets, &preset_dir);
                 dirty_since = None;
             }
+        }
+
+        // ---- tempo de trabalho deste quadro (para achar travadinhas)
+        let work_ms = now.elapsed().as_secs_f32() * 1000.0;
+        worst_win = worst_win.max(work_ms);
+        if now >= worst_reset {
+            worst_ms = worst_win;
+            worst_win = 0.0;
+            worst_reset = now + Duration::from_secs(5);
+        }
+        if work_ms > (frame_dur.as_secs_f32() * 3000.0).max(100.0) && now >= next_slow_log {
+            log(&format!("quadro lento: {work_ms:.0} ms (o normal é {render_ms:.1} ms)"));
+            next_slow_log = now + Duration::from_secs(30);
         }
 
         // ---- ritmo fixo
@@ -731,17 +1067,24 @@ pub fn run() {
     }
 
     if dirty_since.is_some() {
-        file.save(&cfg);
+        save_config(&mut file, &mut cfg, &mut presets, &preset_dir);
     }
     // saindo durante o AFK: devolve o microfone como estava
-    if let Some((name, false)) = afk_muted.as_ref() {
-        let _ = crate::afk::set_mic_mute(name, false);
+    match afk_muted.as_ref() {
+        Some((name, false)) => {
+            if crate::afk::set_mic_mute(name, false, true).is_ok() {
+                remember_muted(None);
+            }
+        }
+        Some((_, true)) => remember_muted(None),
+        None => {}
     }
+    log("app fechado");
     for i in 0..crate::afk::SLOTS {
         crate::afk::set_hotkey(i, 0, 0);
     }
     crate::tray::remove();
     drop(cam);
-    drop(mic);
+    micw.quit.store(true, Ordering::Relaxed);
     unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
 }
