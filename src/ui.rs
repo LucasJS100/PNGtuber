@@ -969,7 +969,9 @@ impl Ui {
             *y += 18.0;
         }
         self.text(&format!("Agora: {}", st.cam), x0, *y + 12.0, 12, false, if st.cam_ok { OK } else { WARN }, full);
-        *y += 30.0;
+        *y += 26.0;
+        ch |= self.toggle("Economizar sem ninguém usando", &mut cfg.camera.economia, x0, *y, full);
+        *y += 34.0;
 
         self.header("Cor da imagem", y);
         let fx = if cfg.camera.faixa == "completa" { "Completa (0-255)" } else { "Limitada (16-235)" };

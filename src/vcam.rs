@@ -9,6 +9,21 @@ use windows_sys::Win32::System::Memory::{
     UnmapViewOfFile, VirtualQuery,
 };
 
+/// Informações básicas de um objeto do Windows (PUBLIC_OBJECT_BASIC_INFORMATION).
+#[repr(C)]
+struct ObjBasicInfo {
+    attributes: u32,
+    granted_access: u32,
+    handle_count: u32,
+    pointer_count: u32,
+    reserved: [u32; 10],
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryObject(handle: HANDLE, class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+}
+
 /// Última olhada numa câmera virtual que já existia: (contador de quadros, quando).
 /// Se o contador não andar entre duas tentativas, ninguém mais está mandando imagem.
 static PROBE: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
@@ -135,6 +150,21 @@ impl VirtualCam {
             (*self.header).read_idx.store(idx_n, Ordering::Release);
             (*self.header).state.store(STATE_READY, Ordering::Release);
         }
+    }
+}
+
+impl VirtualCam {
+    /// Quantos programas estão com a câmera aberta agora (lendo a imagem)? Cada programa
+    /// que usa a câmera abre a memória compartilhada; o app conta quantos têm ela aberta.
+    pub fn readers(&self) -> Option<u32> {
+        let mut info: ObjBasicInfo = unsafe { std::mem::zeroed() };
+        let st = unsafe {
+            NtQueryObject(self.map, 0, &mut info as *mut ObjBasicInfo as *mut _, std::mem::size_of::<ObjBasicInfo>() as u32, std::ptr::null_mut())
+        };
+        if st < 0 {
+            return None;
+        }
+        Some(info.handle_count.saturating_sub(1)) // tira o nosso
     }
 }
 

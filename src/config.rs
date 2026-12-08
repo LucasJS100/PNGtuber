@@ -101,6 +101,8 @@ pub struct Camera {
     pub fps: u32,
     /// mostra a janela de prévia
     pub previa: bool,
+    /// com a janela na bandeja e nenhum programa usando a câmera, desenha bem devagar
+    pub economia: bool,
     /// "limitada" (16-235) ou "completa" (0-255)
     pub faixa: String,
     /// "709" ou "601"
@@ -159,6 +161,7 @@ impl Default for Camera {
             altura: 720,
             fps: 30,
             previa: true,
+            economia: true,
             faixa: "limitada".into(),
             matriz: "709".into(),
             saturacao: 1.0,
@@ -425,6 +428,7 @@ fn keep_local(p: &mut Config, cur: &Config) {
     p.bandeja = cur.bandeja;
     p.iniciar_com_windows = cur.iniciar_com_windows;
     p.camera.previa = cur.camera.previa;
+    p.camera.economia = cur.camera.economia;
 }
 
 /// Lista os presets (nome, configuração), em ordem alfabética.

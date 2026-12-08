@@ -471,6 +471,11 @@ pub fn run() {
     let mut cam_warned = false;
     // fechar e reabrir de propósito (mudança de tamanho) não é "cair": sem aviso nesse tempo
     let mut cam_quiet_until = Instant::now();
+    // quantos programas estão lendo a câmera (conferido 1 vez por segundo) e desde quando ninguém lê
+    let mut cam_readers: Option<u32> = None;
+    let mut readers_check = Instant::now();
+    let mut nobody_since: Option<Instant> = None;
+    let mut economy = false;
     let mut afk_msg: Option<String> = None;
     // captura de tecla: (0 = AFK, 1 = tchau)
     let mut capture: Option<(usize, crate::afk::Capture)> = None;
@@ -515,6 +520,28 @@ pub fn run() {
                 cam_warned = true;
                 crate::tray::notify("A câmera virtual caiu", &format!("Câmera: {cam_status}. Vou tentando religar sozinho."));
             }
+        }
+
+        // ---- alguém está usando a câmera? (para o modo econômico e para mostrar no menu)
+        if now >= readers_check {
+            readers_check = now + Duration::from_secs(1);
+            let r = cam.as_ref().and_then(|c| c.readers());
+            if r.map(|n| n > 0) != cam_readers.map(|n| n > 0) {
+                match r {
+                    Some(0) => log("nenhum programa está usando a câmera virtual"),
+                    Some(n) => log(&format!("a câmera virtual está sendo usada ({n} programa(s))")),
+                    None => {}
+                }
+            }
+            cam_readers = r;
+            nobody_since = if r == Some(0) { Some(nobody_since.unwrap_or(now)) } else { None };
+        }
+        // modo econômico: janela na bandeja e ninguém lendo a câmera há 3 s → 2 quadros por segundo
+        let eco = cfg.camera.economia && win.is_none() && nobody_since.map(|t| now - t > Duration::from_secs(3)).unwrap_or(false);
+        if eco != economy {
+            economy = eco;
+            log(if eco { "modo econômico: ninguém usando a câmera, desenhando a 2 FPS" } else { "modo econômico desligado" });
+            next = now; // volta ao ritmo normal sem tentar "alcançar" quadros perdidos
         }
 
         if !vcam_driver && now >= vcam_driver_check {
@@ -897,7 +924,13 @@ pub fn run() {
                 if preset_msg.as_ref().map(|m| m.1.elapsed() > Duration::from_secs(if m.0.len() > 60 { 10 } else { 4 })).unwrap_or(false) {
                     preset_msg = None;
                 }
-                let cam_shown = if vcam_driver { cam_status.clone() } else { "falta instalar o OBS Studio (driver da câmera)".to_string() };
+                let cam_shown = if !vcam_driver {
+                    "falta instalar o OBS Studio (driver da câmera)".to_string()
+                } else if cam.is_some() && cam_readers == Some(0) {
+                    format!("{cam_status} · ninguém usando")
+                } else {
+                    cam_status.clone()
+                };
                 let st = Status {
                     cam: &cam_shown,
                     cam_ok: cam.is_some() && vcam_driver,
@@ -1057,11 +1090,12 @@ pub fn run() {
                 break;
             }
         }
-        next += frame_dur;
+        let pace = if economy { Duration::from_millis(500) } else { frame_dur };
+        next += pace;
         let now2 = Instant::now();
         if next > now2 {
             std::thread::sleep(next - now2);
-        } else if now2 - next > frame_dur * 3 {
+        } else if now2 - next > pace * 3 {
             next = now2;
         }
     }
