@@ -2,6 +2,7 @@
 
 mod ceu;
 mod config;
+mod estetica;
 mod imgbg;
 mod nv12;
 mod pose;
@@ -42,6 +43,18 @@ fn main() {
 fn main() {
     use std::time::Instant;
     let out = std::env::args().nth(1).unwrap_or_else(|| "/tmp/olho_bench".into());
+    if let Ok(dir) = std::env::var("ESTETICA") {
+        let (w, h) = (std::env::var("CW").ok().and_then(|v| v.parse().ok()).unwrap_or(1920u32), std::env::var("CH").ok().and_then(|v| v.parse().ok()).unwrap_or(1080u32));
+        for (id, nome) in estetica::LIST {
+            let mut e = estetica::Estetica::new(id, w, h).unwrap();
+            let mut f = tiny_skia::Pixmap::new(w, h).unwrap();
+            let t0 = Instant::now();
+            for _ in 0..60 { e.draw(&mut f, 1.0 / 30.0, 0.0); }
+            println!("{nome:32} {:.2} ms/quadro", t0.elapsed().as_secs_f64() * 1000.0 / 60.0);
+            f.save_png(format!("{dir}/{id}.png")).unwrap();
+        }
+        return;
+    }
     if let Ok(f) = std::env::var("BASEFRAME") {
         let mut cfg = config::Config::default();
         cfg.fundo = std::env::var("BG").unwrap_or_else(|_| "roxo".into());

@@ -345,6 +345,7 @@ fn save_config(file: &mut ConfigFile, cfg: &mut Config, presets: &mut Vec<(Strin
 
 fn fundos_list(images: &[(String, std::path::PathBuf)]) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = FUNDOS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    v.extend(crate::estetica::LIST.iter().map(|(a, b)| (a.to_string(), b.to_string())));
     for (n, _) in images {
         v.push((format!("img:{n}"), format!("Imagem: {n}")));
     }

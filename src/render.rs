@@ -442,6 +442,7 @@ pub struct Renderer {
     pub input: crate::pose::InputState,
     pub pose: crate::pose::PoseScene,
     sky: Option<crate::ceu::Sky>,
+    est: Option<(String, crate::estetica::Estetica)>,
     /// modo AFK: olho fechado, solta o acessório, não reage à voz
     pub afk: bool,
     /// "Zzz" do AFK: (idade, semente)
@@ -516,6 +517,7 @@ impl Renderer {
             input: Default::default(),
             pose: crate::pose::PoseScene::new(),
             sky: None,
+            est: None,
             afk: false,
             zs: Vec::new(),
             z_next: 0.0,
@@ -1045,6 +1047,15 @@ impl Renderer {
                 let (w, h) = (self.w, self.h);
                 let sky = self.sky.get_or_insert_with(|| crate::ceu::Sky::new(w, h));
                 sky.draw(&mut self.frame, dt, self.bg_level);
+            }
+            f if crate::estetica::is_estetica(f) => {
+                let (w, h) = (self.w, self.h);
+                if self.est.as_ref().map(|e| e.0 != f).unwrap_or(true) {
+                    self.est = crate::estetica::Estetica::new(f, w, h).map(|e| (f.to_string(), e));
+                }
+                if let Some((_, e)) = self.est.as_mut() {
+                    e.draw(&mut self.frame, dt, self.bg_level);
+                }
             }
             _ => self.bg_galaxy(cx, cy),
         }

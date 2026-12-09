@@ -13,7 +13,7 @@ Um único `.exe` de ~4 MB, sem instalar nada além do driver de câmera virtual 
 - **Reage à voz** com 7 estilos (padrão, pulsar, tremer, quicar, girar, flutuar, olhar) e intensidade ajustável.
 - **Webcam virtual**: escreve direto no driver *OBS Virtual Camera* (o OBS não precisa estar aberto); tamanho ajustável pelo menu (horizontal, vertical, quadrado ou personalizado) e 30/60 FPS. O menu avisa se o driver não está instalado e se algum programa está usando a câmera.
 - **Modo econômico**: com a janela na bandeja e nenhum programa usando a câmera, o app desenha só 2 quadros por segundo; volta ao normal assim que a live abre a câmera.
-- **Fundos**: galáxia, hiperespaço, nebulosa, céu com nuvens, cores lisas e 12 espaços liminares feitos no Blender. Imagens próprias na pasta `fundos/` também viram fundo (ampliadas automaticamente).
+- **Fundos**: galáxia, hiperespaço, nebulosa, céu com nuvens, cores lisas, 12 espaços liminares feitos no Blender e 20 fundos animados de estética da internet (Frutiger Aero, dreamcore, weirdcore e webcore, 5 de cada), que também vêm como imagem parada. Imagens próprias na pasta `fundos/` também viram fundo (ampliadas automaticamente).
 - **Poses com acessório 3D**, renderizadas pelo próprio app em tempo real:
   - **Controle** (estilo 8BitDo, lilás): botões, gatilhos, direcional e analógicos seguem o seu controle de verdade (XInput); os polegares vão até o botão apertado.
   - **Teclado Ajazz AK820 Pro + mouse**: as teclas afundam e acendem, as duas mãos digitam e a mão direita vai do mouse ao teclado quando precisa.
