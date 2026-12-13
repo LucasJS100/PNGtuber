@@ -49,6 +49,12 @@ pub struct Config {
     pub afk_mutar: bool,
     /// microfone a mutar no AFK ("" = o mesmo que o personagem escuta)
     pub afk_microfone: String,
+    /// som ao ligar e ao desligar o AFK
+    pub afk_som: bool,
+    /// bipe enquanto estiver AFK, a cada tantos segundos (0 = sem bipe)
+    pub afk_bipe: f32,
+    /// volume dos sons do AFK (0 a 1)
+    pub afk_volume: f32,
     /// Ctrl+Alt+1…9 trocam para os presets 1 a 9 da lista
     pub atalhos_presets: bool,
     /// preset em uso ("" = nenhum): o último que você usou ou salvou
@@ -142,6 +148,9 @@ impl Default for Config {
             afk_mods: 0,
             afk_mutar: true,
             afk_microfone: String::new(),
+            afk_som: true,
+            afk_bipe: 5.0,
+            afk_volume: 0.5,
             atalhos_presets: true,
             preset_ativo: String::new(),
             salvar_no_preset: true,
@@ -424,6 +433,9 @@ fn keep_local(p: &mut Config, cur: &Config) {
     p.tchau_mods = cur.tchau_mods;
     p.afk_mutar = cur.afk_mutar;
     p.afk_microfone = cur.afk_microfone.clone();
+    p.afk_som = cur.afk_som;
+    p.afk_bipe = cur.afk_bipe;
+    p.afk_volume = cur.afk_volume;
     p.atalhos_presets = cur.atalhos_presets;
     p.bandeja = cur.bandeja;
     p.iniciar_com_windows = cur.iniciar_com_windows;

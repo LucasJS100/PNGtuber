@@ -3,6 +3,7 @@
 mod ceu;
 mod config;
 mod estetica;
+mod som;
 mod imgbg;
 mod nv12;
 mod pose;

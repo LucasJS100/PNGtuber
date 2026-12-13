@@ -477,6 +477,9 @@ pub fn run() {
     let mut nobody_since: Option<Instant> = None;
     let mut economy = false;
     let mut afk_msg: Option<String> = None;
+    let mut next_test_beep = Instant::now();
+    // próximo bipe do AFK
+    let mut next_beep = Instant::now() + Duration::from_secs_f32(cfg.afk_bipe.max(1.0));
     // captura de tecla: (0 = AFK, 1 = tchau)
     let mut capture: Option<(usize, crate::afk::Capture)> = None;
     let mut hk = [(cfg.afk_tecla, cfg.afk_mods), (cfg.tchau_tecla, cfg.tchau_mods)];
@@ -755,6 +758,20 @@ pub fn run() {
             afk = !afk;
             renderer.afk = afk;
             log(if afk { "AFK ligado" } else { "AFK desligado" });
+            // aviso de que funcionou: som (ligar sobe, desligar desce) e, com a janela fechada, o balão
+            if cfg.afk_som {
+                crate::som::tocar(if afk { crate::som::Som::Liga } else { crate::som::Som::Desliga }, cfg.afk_volume);
+            }
+            next_beep = now + Duration::from_secs_f32(cfg.afk_bipe.max(1.0));
+            if win.is_none() {
+                notices.clear();
+                notices.push(if afk {
+                    ("AFK ligado".into(), "Olho fechado e microfone mudo até você voltar.".into())
+                } else {
+                    ("AFK desligado".into(), "Bem-vindo de volta!".into())
+                });
+                next_notice = now;
+            }
             if afk && cfg.afk_mutar {
                 let alvo = if cfg.afk_microfone.is_empty() { cfg.microfone.clone() } else { cfg.afk_microfone.clone() };
                 match crate::afk::set_mic_mute(&alvo, true, false) {
@@ -786,6 +803,11 @@ pub fn run() {
                     }
                 }
             }
+        }
+        // bipe de lembrete enquanto estiver AFK
+        if afk && cfg.afk_bipe >= 1.0 && now >= next_beep {
+            crate::som::tocar(crate::som::Som::Bipe, cfg.afk_volume);
+            next_beep = now + Duration::from_secs_f32(cfg.afk_bipe);
         }
         // desmuta o que ficou mudo (execução anterior que fechou no AFK, ou falha ao voltar)
         if !afk {
@@ -1017,6 +1039,10 @@ pub fn run() {
                         dirty_since = Some(now);
                     }
                     preset_msg = Some((format!("Preset \"{n}\" apagado."), now));
+                }
+                if act.som_teste && now >= next_test_beep {
+                    next_test_beep = now + Duration::from_millis(350);
+                    crate::som::tocar(crate::som::Som::Bipe, cfg.afk_volume);
                 }
                 if act.wave {
                     renderer.wave();

@@ -82,6 +82,8 @@ pub struct Actions {
     /// salvar o visual atual por cima deste preset
     pub preset_overwrite: Option<String>,
     pub undo: bool,
+    /// mexeu no volume dos sons: toca um bipe de teste
+    pub som_teste: bool,
 }
 
 struct Glyph {
@@ -1047,6 +1049,20 @@ impl Ui {
         let m = st.afk_msg.unwrap_or("Escolha o microfone que a live usa.");
         self.text(m, x0, *y + 8.0, 12, false, MUTED, full);
         *y += 24.0;
+
+        self.header("Sons", y);
+        ch |= self.toggle("Som ao ligar e desligar", &mut cfg.afk_som, x0, *y, full);
+        *y += 32.0;
+        ch |= self.slider("Bipe", &mut cfg.afk_bipe, 0.0, 30.0, &|v| if v < 1.0 { "não".into() } else { format!("{:.0} s", v) }, y);
+        if self.slider("Volume", &mut cfg.afk_volume, 0.0, 1.0, &|v| format!("{:.0}%", v * 100.0), y) {
+            ch = true;
+            act.som_teste = true;
+        }
+        for l in ["Bipe: lembrete enquanto estiver AFK.", "Os sons tocam na saída de som do PC:", "se a live pega o som do PC, ouve também."] {
+            self.text(l, x0, *y + 10.0, 12, false, MUTED, full);
+            *y += 18.0;
+        }
+        *y += 6.0;
 
         self.header("Tchau", y);
         if self.button("Dar tchau", x0, *y, full, 36.0, true).0 {
