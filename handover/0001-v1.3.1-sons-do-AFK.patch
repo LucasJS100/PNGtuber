@@ -1,0 +1,312 @@
+From e073b4fe6884e8f83772b41fe9dc98d9021feef4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 14:53:37 -0500
+Subject: [PATCH 1/2] =?UTF-8?q?AFK:=20som=20ao=20ligar=20e=20desligar,=20b?=
+ =?UTF-8?q?ipe=20de=20lembrete=20enquanto=20estiver=20AFK=20e=20aviso=20na?=
+ =?UTF-8?q?=20bandeja;=20vers=C3=A3o=201.3.1?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ag3ggRYjDjxtvNwck9xear
+---
+ Cargo.lock    |   2 +-
+ Cargo.toml    |   4 +-
+ src/app.rs    |  26 +++++++++++++
+ src/config.rs |  12 ++++++
+ src/main.rs   |   1 +
+ src/som.rs    | 105 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/ui.rs     |  16 ++++++++
+ 7 files changed, 163 insertions(+), 3 deletions(-)
+ create mode 100644 src/som.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 2f8dd15..1ea2301 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -790,7 +790,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "olho-estelar"
+-version = "1.3.0"
++version = "1.3.1"
+ dependencies = [
+  "cpal",
+  "fast_image_resize",
+diff --git a/Cargo.toml b/Cargo.toml
+index e70ebf2..1736fcf 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "olho-estelar"
+-version = "1.3.0"
++version = "1.3.1"
+ edition = "2024"
+ description = "PNGtuber leve em Rust: a estrela de olho que reage à sua voz e vira webcam virtual"
+ 
+@@ -16,7 +16,7 @@ zune-jpeg = "0.4"
+ cpal = "0.18"
+ minifb = "0.29"
+ windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_Devices_FunctionDiscovery", "Win32_Foundation", "Win32_System_Variant"] }
+-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_LibraryLoader", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_System_Registry", "Win32_System_SystemInformation"] }
++windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_LibraryLoader", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_Media", "Win32_Media_Audio"] }
+ 
+ [profile.release]
+ opt-level = 3
+diff --git a/src/app.rs b/src/app.rs
+index 83ab704..a806cba 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -477,6 +477,9 @@ pub fn run() {
+     let mut nobody_since: Option<Instant> = None;
+     let mut economy = false;
+     let mut afk_msg: Option<String> = None;
++    let mut next_test_beep = Instant::now();
++    // próximo bipe do AFK
++    let mut next_beep = Instant::now() + Duration::from_secs_f32(cfg.afk_bipe.max(1.0));
+     // captura de tecla: (0 = AFK, 1 = tchau)
+     let mut capture: Option<(usize, crate::afk::Capture)> = None;
+     let mut hk = [(cfg.afk_tecla, cfg.afk_mods), (cfg.tchau_tecla, cfg.tchau_mods)];
+@@ -755,6 +758,20 @@ pub fn run() {
+             afk = !afk;
+             renderer.afk = afk;
+             log(if afk { "AFK ligado" } else { "AFK desligado" });
++            // aviso de que funcionou: som (ligar sobe, desligar desce) e, com a janela fechada, o balão
++            if cfg.afk_som {
++                crate::som::tocar(if afk { crate::som::Som::Liga } else { crate::som::Som::Desliga }, cfg.afk_volume);
++            }
++            next_beep = now + Duration::from_secs_f32(cfg.afk_bipe.max(1.0));
++            if win.is_none() {
++                notices.clear();
++                notices.push(if afk {
++                    ("AFK ligado".into(), "Olho fechado e microfone mudo até você voltar.".into())
++                } else {
++                    ("AFK desligado".into(), "Bem-vindo de volta!".into())
++                });
++                next_notice = now;
++            }
+             if afk && cfg.afk_mutar {
+                 let alvo = if cfg.afk_microfone.is_empty() { cfg.microfone.clone() } else { cfg.afk_microfone.clone() };
+                 match crate::afk::set_mic_mute(&alvo, true, false) {
+@@ -787,6 +804,11 @@ pub fn run() {
+                 }
+             }
+         }
++        // bipe de lembrete enquanto estiver AFK
++        if afk && cfg.afk_bipe >= 1.0 && now >= next_beep {
++            crate::som::tocar(crate::som::Som::Bipe, cfg.afk_volume);
++            next_beep = now + Duration::from_secs_f32(cfg.afk_bipe);
++        }
+         // desmuta o que ficou mudo (execução anterior que fechou no AFK, ou falha ao voltar)
+         if !afk {
+             if let Some((name, tries, at)) = unmute_pending.take() {
+@@ -1018,6 +1040,10 @@ pub fn run() {
+                     }
+                     preset_msg = Some((format!("Preset \"{n}\" apagado."), now));
+                 }
++                if act.som_teste && now >= next_test_beep {
++                    next_test_beep = now + Duration::from_millis(350);
++                    crate::som::tocar(crate::som::Som::Bipe, cfg.afk_volume);
++                }
+                 if act.wave {
+                     renderer.wave();
+                 }
+diff --git a/src/config.rs b/src/config.rs
+index cb6478b..28967be 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -49,6 +49,12 @@ pub struct Config {
+     pub afk_mutar: bool,
+     /// microfone a mutar no AFK ("" = o mesmo que o personagem escuta)
+     pub afk_microfone: String,
++    /// som ao ligar e ao desligar o AFK
++    pub afk_som: bool,
++    /// bipe enquanto estiver AFK, a cada tantos segundos (0 = sem bipe)
++    pub afk_bipe: f32,
++    /// volume dos sons do AFK (0 a 1)
++    pub afk_volume: f32,
+     /// Ctrl+Alt+1…9 trocam para os presets 1 a 9 da lista
+     pub atalhos_presets: bool,
+     /// preset em uso ("" = nenhum): o último que você usou ou salvou
+@@ -142,6 +148,9 @@ impl Default for Config {
+             afk_mods: 0,
+             afk_mutar: true,
+             afk_microfone: String::new(),
++            afk_som: true,
++            afk_bipe: 5.0,
++            afk_volume: 0.5,
+             atalhos_presets: true,
+             preset_ativo: String::new(),
+             salvar_no_preset: true,
+@@ -424,6 +433,9 @@ fn keep_local(p: &mut Config, cur: &Config) {
+     p.tchau_mods = cur.tchau_mods;
+     p.afk_mutar = cur.afk_mutar;
+     p.afk_microfone = cur.afk_microfone.clone();
++    p.afk_som = cur.afk_som;
++    p.afk_bipe = cur.afk_bipe;
++    p.afk_volume = cur.afk_volume;
+     p.atalhos_presets = cur.atalhos_presets;
+     p.bandeja = cur.bandeja;
+     p.iniciar_com_windows = cur.iniciar_com_windows;
+diff --git a/src/main.rs b/src/main.rs
+index b84fb8b..f638284 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -3,6 +3,7 @@
+ mod ceu;
+ mod config;
+ mod estetica;
++mod som;
+ mod imgbg;
+ mod nv12;
+ mod pose;
+diff --git a/src/som.rs b/src/som.rs
+new file mode 100644
+index 0000000..5577b58
+--- /dev/null
++++ b/src/som.rs
+@@ -0,0 +1,105 @@
++//! Sons curtos do AFK (ligar, desligar e o bipe enquanto está AFK).
++//! Os sons são gerados pelo próprio app (sem arquivos) e tocam pela saída de som padrão do Windows.
++
++/// Qual som tocar.
++#[derive(Clone, Copy)]
++pub enum Som {
++    Liga,
++    Desliga,
++    Bipe,
++}
++
++/// Notas (frequência em Hz, duração em s) de cada som.
++fn notas(s: Som) -> &'static [(f32, f32)] {
++    match s {
++        Som::Liga => &[(660.0, 0.09), (990.0, 0.14)],
++        Som::Desliga => &[(990.0, 0.09), (560.0, 0.16)],
++        Som::Bipe => &[(1320.0, 0.06)],
++    }
++}
++
++/// WAV (16 bits, mono, 22050 Hz) com as notas, cada uma com entrada e saída suaves (sem estalo).
++pub fn wav(s: Som, volume: f32) -> Vec<u8> {
++    const SR: u32 = 22050;
++    let amp = 0.6 * volume.clamp(0.0, 1.0) * i16::MAX as f32;
++    let mut pcm: Vec<i16> = Vec::new();
++    for &(f, dur) in notas(s) {
++        let n = (dur * SR as f32) as usize;
++        let fade = (0.012 * SR as f32) as usize;
++        for i in 0..n {
++            let env = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
++            let t = i as f32 / SR as f32;
++            // seno com um pouco da oitava: soa mais "sino" e menos apito
++            let v = (std::f32::consts::TAU * f * t).sin() * 0.8 + (std::f32::consts::TAU * 2.0 * f * t).sin() * 0.2;
++            pcm.push((v * env * amp) as i16);
++        }
++    }
++    let data = (pcm.len() * 2) as u32;
++    let mut b = Vec::with_capacity(44 + data as usize);
++    b.extend_from_slice(b"RIFF");
++    b.extend_from_slice(&(36 + data).to_le_bytes());
++    b.extend_from_slice(b"WAVEfmt ");
++    b.extend_from_slice(&16u32.to_le_bytes());
++    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
++    b.extend_from_slice(&1u16.to_le_bytes()); // mono
++    b.extend_from_slice(&SR.to_le_bytes());
++    b.extend_from_slice(&(SR * 2).to_le_bytes());
++    b.extend_from_slice(&2u16.to_le_bytes());
++    b.extend_from_slice(&16u16.to_le_bytes());
++    b.extend_from_slice(b"data");
++    b.extend_from_slice(&data.to_le_bytes());
++    for v in pcm {
++        b.extend_from_slice(&v.to_le_bytes());
++    }
++    b
++}
++
++#[cfg(windows)]
++mod imp {
++    use super::*;
++    use std::sync::Mutex;
++    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
++
++    // o Windows lê o som da memória enquanto toca: os sons ficam guardados aqui
++    static CACHE: Mutex<Option<(u32, [Vec<u8>; 3])>> = Mutex::new(None);
++
++    pub fn tocar(s: Som, volume: f32) {
++        let key = (volume.clamp(0.0, 1.0) * 1000.0) as u32;
++        let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
++        if g.as_ref().map(|c| c.0) != Some(key) {
++            // volume mudou: para o que estiver tocando antes de trocar a memória
++            unsafe { PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0) };
++            *g = Some((key, [wav(Som::Liga, volume), wav(Som::Desliga, volume), wav(Som::Bipe, volume)]));
++        }
++        let buf = &g.as_ref().unwrap().1[s as usize];
++        unsafe { PlaySoundW(buf.as_ptr() as *const u16, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
++    }
++}
++
++#[cfg(not(windows))]
++mod imp {
++    use super::*;
++    pub fn tocar(_s: Som, _volume: f32) {}
++}
++
++/// Toca o som sem travar o app (volume de 0 a 1).
++pub fn tocar(s: Som, volume: f32) {
++    if volume > 0.0 {
++        imp::tocar(s, volume);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn wav_valido() {
++        for s in [Som::Liga, Som::Desliga, Som::Bipe] {
++            let b = wav(s, 0.5);
++            assert_eq!(&b[0..4], b"RIFF");
++            let data = u32::from_le_bytes(b[40..44].try_into().unwrap()) as usize;
++            assert_eq!(b.len(), 44 + data);
++            assert!(data > 1000);
++        }
++    }
++}
+diff --git a/src/ui.rs b/src/ui.rs
+index f6e7914..5922cd7 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -82,6 +82,8 @@ pub struct Actions {
+     /// salvar o visual atual por cima deste preset
+     pub preset_overwrite: Option<String>,
+     pub undo: bool,
++    /// mexeu no volume dos sons: toca um bipe de teste
++    pub som_teste: bool,
+ }
+ 
+ struct Glyph {
+@@ -1048,6 +1050,20 @@ impl Ui {
+         self.text(m, x0, *y + 8.0, 12, false, MUTED, full);
+         *y += 24.0;
+ 
++        self.header("Sons", y);
++        ch |= self.toggle("Som ao ligar e desligar", &mut cfg.afk_som, x0, *y, full);
++        *y += 32.0;
++        ch |= self.slider("Bipe", &mut cfg.afk_bipe, 0.0, 30.0, &|v| if v < 1.0 { "não".into() } else { format!("{:.0} s", v) }, y);
++        if self.slider("Volume", &mut cfg.afk_volume, 0.0, 1.0, &|v| format!("{:.0}%", v * 100.0), y) {
++            ch = true;
++            act.som_teste = true;
++        }
++        for l in ["Bipe: lembrete enquanto estiver AFK.", "Os sons tocam na saída de som do PC:", "se a live pega o som do PC, ouve também."] {
++            self.text(l, x0, *y + 10.0, 12, false, MUTED, full);
++            *y += 18.0;
++        }
++        *y += 6.0;
++
+         self.header("Tchau", y);
+         if self.button("Dar tchau", x0, *y, full, 36.0, true).0 {
+             act.wave = true;
+-- 
+2.43.0
+
