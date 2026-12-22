@@ -146,10 +146,14 @@ impl ImageBg {
                 let r0 = &src[((iy + y) * sw + ix) * 4..];
                 let r1 = &src[((iy + y + 1).min(self.pix.height() as usize - 1) * sw + ix) * 4..];
                 let o = &mut dst[y * fwp * 4..(y + 1) * fwp * 4];
+                // vizinho da direita sem passar do fim da linha (com o deslocamento no máximo,
+                // ix + fwp chega na largura da imagem e o último pixel não tem vizinho)
+                let last = (sw - ix).min(r0.len() / 4).min(r1.len() / 4) - 1;
                 for x in 0..fwp {
                     let a = x * 4;
+                    let b = (x + 1).min(last) * 4;
                     for c in 0..3 {
-                        let v = r0[a + c] as u32 * w00 + r0[a + 4 + c] as u32 * w10 + r1[a + c] as u32 * w01 + r1[a + 4 + c] as u32 * w11;
+                        let v = r0[a + c] as u32 * w00 + r0[b + c] as u32 * w10 + r1[a + c] as u32 * w01 + r1[b + c] as u32 * w11;
                         o[a + c] = (v >> 16) as u8;
                     }
                     o[a + 3] = 255;
@@ -198,6 +202,24 @@ impl ImageBg {
                 px[0] = (px[0] as i16 + n).clamp(0, 255) as u8;
                 px[1] = (px[1] as i16 + n).clamp(0, 255) as u8;
                 px[2] = (px[2] as i16 + n).clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Com o deslocamento chegando na borda da imagem, o desenho não pode ler além do fim da linha
+    /// (era o erro "index out of bounds … imgbg.rs:152" que derrubava o app com fundo de imagem).
+    #[test]
+    fn drift_na_borda_nao_estoura() {
+        for (iw, ih) in [(64u32, 40u32), (70, 36), (64, 36), (65, 37)] {
+            let bg = ImageBg { key: String::new(), original: vec![0; (iw * ih * 4) as usize], pix: Pixmap::new(iw, ih).unwrap(), darken: 0.0, noise: vec![0; NT * NT], seed: 1 };
+            let mut frame = Pixmap::new(64, 36).unwrap();
+            for i in 0..2000 {
+                bg.draw(&mut frame, i as f32 * 0.37, true);
             }
         }
     }
