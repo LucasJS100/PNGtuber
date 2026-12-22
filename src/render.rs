@@ -1,8 +1,9 @@
 //! Desenho do Olho Estelar (porte do canvas 2D da versão em HTML).
+use crate::blit::{self, Mode};
 use crate::config::Config;
 use std::f32::consts::{PI, TAU};
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, GradientStop, LinearGradient, Paint, PathBuilder,
+    BlendMode, Color, FillRule, FilterQuality, GradientStop, Paint, PathBuilder,
     Pixmap, PixmapPaint, Point, RadialGradient, Rect, Shader, SpreadMode, Stroke, LineCap, LineJoin,
     Transform,
 };
@@ -100,7 +101,7 @@ pub struct Layer {
     pub h: f32,
 }
 
-fn draw_image(dst: &mut Pixmap, img: &Image, x: f32, y: f32, w: f32, h: f32, ts: Transform, opacity: f32, blend: BlendMode) {
+fn draw_image(dst: &mut Pixmap, img: &Image, x: f32, y: f32, w: f32, h: f32, ts: Transform, opacity: f32, blend: Mode) {
     if opacity <= 0.002 {
         return;
     }
@@ -115,18 +116,11 @@ fn draw_image(dst: &mut Pixmap, img: &Image, x: f32, y: f32, w: f32, h: f32, ts:
     let t = ts
         .pre_translate(x, y)
         .pre_scale(w / m.width() as f32, h / m.height() as f32);
-    dst.draw_pixmap(
-        0,
-        0,
-        m.as_ref(),
-        &PixmapPaint { opacity: opacity.min(1.0), blend_mode: blend, quality: FilterQuality::Bilinear },
-        t,
-        None,
-    );
+    blit::draw(dst, m, t, opacity, blend);
 }
 
 impl Layer {
-    fn draw(&self, dst: &mut Pixmap, ts: Transform, opacity: f32, blend: BlendMode) {
+    fn draw(&self, dst: &mut Pixmap, ts: Transform, opacity: f32, blend: Mode) {
         draw_image(dst, &self.img, self.x, self.y, self.w, self.h, ts, opacity, blend);
     }
 }
@@ -787,12 +781,12 @@ impl Renderer {
         let star_ts = spun(h5);
         if self.talk_amt > 0.01 {
             let a = (0.12 * self.talk_amt + level * 0.3 * k.min(1.5)).min(0.6);
-            self.art.glow.draw(&mut self.frame, star_ts, a, BlendMode::Plus);
+            self.art.glow.draw(&mut self.frame, star_ts, a, Mode::Add);
         }
         if cfg.raios {
             self.draw_beams(star_ts);
         }
-        self.art.star.draw(&mut self.frame, star_ts, 1.0, BlendMode::SourceOver);
+        self.art.star.draw(&mut self.frame, star_ts, 1.0, Mode::Over);
         self.draw_sparks(h5);
 
         // manto
@@ -801,9 +795,9 @@ impl Renderer {
             .pre_translate(META.pivot_x, cyb)
             .pre_scale(1.0 + breath * 0.002 + cloak_sq * 0.6, 1.0 + breath * 0.005 - cloak_sq)
             .pre_translate(-META.pivot_x - yaw * 2.0, -cyb);
-        self.art.cloak.draw(&mut self.frame, cl, 1.0, BlendMode::SourceOver);
+        self.art.cloak.draw(&mut self.frame, cl, 1.0, Mode::Over);
         if cfg.contorno {
-            self.art.cloak_rim.draw(&mut self.frame, cl, 0.8 + level * 0.2, BlendMode::Plus);
+            self.art.cloak_rim.draw(&mut self.frame, cl, 0.8 + level * 0.2, Mode::Add);
         }
 
         // olho na frente
@@ -903,25 +897,15 @@ impl Renderer {
             let len = (850.0 + (fi * 5.1).sin() * 260.0) * (1.0 + self.level * 0.35);
             let wd = 0.035 + (fi * 2.3).sin().abs() * 0.03;
             let alpha = a0 * (0.6 + 0.4 * (t * 0.8 + fi).sin());
-            let (ex, ey) = (cx + a.cos() * len, cy + a.sin() * len);
-            let Some(sh) = LinearGradient::new(
+            // os três cantos do raio, já em pixels da tela
+            let mut p = [
                 Point::from_xy(cx, cy),
-                Point::from_xy(ex, ey),
-                stops(&[(0.0, rgba(LIGHT[0], LIGHT[1], LIGHT[2], alpha)), (1.0, rgba(LIGHT[0], LIGHT[1], LIGHT[2], 0.0))]),
-                SpreadMode::Pad,
-                Transform::identity(),
-            ) else {
-                continue;
-            };
-            let mut pb = PathBuilder::new();
-            pb.move_to(cx, cy);
-            pb.line_to(cx + (a - wd).cos() * len, cy + (a - wd).sin() * len);
-            pb.line_to(cx + (a + wd).cos() * len, cy + (a + wd).sin() * len);
-            pb.close();
-            if let Some(path) = pb.finish() {
-                let paint = Paint { shader: sh, blend_mode: BlendMode::Plus, anti_alias: true, ..Default::default() };
-                self.frame.fill_path(&path, &paint, FillRule::Winding, ts, None);
-            }
+                Point::from_xy(cx + (a - wd).cos() * len, cy + (a - wd).sin() * len),
+                Point::from_xy(cx + (a + wd).cos() * len, cy + (a + wd).sin() * len),
+            ];
+            ts.map_points(&mut p);
+            let [tip, l, r] = p.map(|p| (p.x, p.y));
+            blit::beam(&mut self.frame, tip, l, r, LIGHT.map(|v| v as f32 * alpha));
         }
     }
 
@@ -940,7 +924,7 @@ impl Renderer {
 
     fn draw_eye(&mut self, ts: Transform) {
         let art = &self.art;
-        art.white.draw(&mut self.frame, ts, 1.0, BlendMode::SourceOver);
+        art.white.draw(&mut self.frame, ts, 1.0, Mode::Over);
         // íris recortada pelo formato do olho (no buffer em resolução real)
         let (c, ir) = (&art.clip, &art.iris);
         let er = art.clip.img.width() as f32 / c.w;
@@ -965,14 +949,14 @@ impl Renderer {
             }
         }
         let eye = Image::new(self.eye_buf.clone());
-        draw_image(&mut self.frame, &eye, c.x, c.y, c.w, c.h, ts, 1.0, BlendMode::SourceOver);
-        art.rim.draw(&mut self.frame, ts, 1.0, BlendMode::SourceOver);
+        draw_image(&mut self.frame, &eye, c.x, c.y, c.w, c.h, ts, 1.0, Mode::Over);
+        art.rim.draw(&mut self.frame, ts, 1.0, Mode::Over);
         if self.lid_amt > 0.02 {
             // a pálpebra desce de cima: a imagem da pálpebra fechada vai "esticando" para baixo
             let l = &art.lid;
             let a = self.lid_amt.min(1.0);
             if a > 0.97 {
-                l.draw(&mut self.frame, ts, 1.0, BlendMode::SourceOver);
+                l.draw(&mut self.frame, ts, 1.0, Mode::Over);
             } else {
                 // pálpebra descendo: mostra só a parte de baixo da imagem (com a borda dos cílios),
                 // presa no topo do olho, como uma cortina descendo
@@ -983,7 +967,7 @@ impl Renderer {
                     let off = ((sh - rows) * sw * 4) as usize;
                     part.data_mut().copy_from_slice(&src.data()[off..]);
                     let img = Image::new(part);
-                    draw_image(&mut self.frame, &img, l.x, l.y, l.w, l.h * (rows as f32 / sh as f32), ts, 1.0, BlendMode::SourceOver);
+                    draw_image(&mut self.frame, &img, l.x, l.y, l.w, l.h * (rows as f32 / sh as f32), ts, 1.0, Mode::Over);
                 }
             }
         }
@@ -1209,5 +1193,106 @@ impl Renderer {
             }
         }
         self.vignette();
+    }
+}
+
+#[cfg(test)]
+mod perfil {
+    use super::*;
+    use std::time::Instant;
+
+    /// Tempo de cada camada do personagem (cargo test --release camadas -- --ignored --nocapture).
+    #[test]
+    #[ignore = "medição de tempo, não é um teste"]
+    fn camadas_do_personagem() {
+        for (w, h) in [(1920u32, 1080u32), (1080, 1920)] {
+            println!("== {w}x{h}");
+            let cfg = Config::default();
+            let mut r = Renderer::new(w, h, &cfg);
+            r.level = 0.6;
+            r.talk_amt = 1.0;
+            let sc = h as f32 / META.h * 0.95 * 1.4;
+            let ts = Transform::from_row(sc, 0.01, -0.01, sc, w as f32 / 2.0 - META.star_cx * sc, h as f32 * 0.4 - META.star_cy * sc);
+            let mut medir = |nome: &str, f: &mut dyn FnMut(&mut Renderer)| {
+                let t0 = Instant::now();
+                for _ in 0..30 {
+                    f(&mut r);
+                }
+                println!("{nome:10} {:6.2} ms", t0.elapsed().as_secs_f64() * 1000.0 / 30.0);
+            };
+            medir("brilho", &mut |r| r.art.glow.draw(&mut r.frame, ts, 0.3, Mode::Add));
+            medir("raios", &mut |r| r.draw_beams(ts));
+            medir("estrela", &mut |r| r.art.star.draw(&mut r.frame, ts, 1.0, Mode::Over));
+            medir("manto", &mut |r| r.art.cloak.draw(&mut r.frame, ts, 1.0, Mode::Over));
+            medir("contorno", &mut |r| r.art.cloak_rim.draw(&mut r.frame, ts, 0.9, Mode::Add));
+            medir("olho", &mut |r| r.draw_eye(ts));
+            medir("fundo liso", &mut |r| r.fill(Color::BLACK));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pose::Pad;
+
+    /// Combinações extremas e aleatórias de tudo que o menu deixa mexer: nada pode derrubar o app.
+    #[test]
+    fn nenhuma_combinacao_quebra() {
+        let mut fundos: Vec<String> = ["galaxia", "ceu", "hiperespaco", "nebulosa", "roxo", "verde", "cor", "img:nao existe"].map(String::from).to_vec();
+        fundos.extend(crate::estetica::LIST.iter().map(|f| f.0.to_string()));
+        let mut rng = Rng::new(11);
+        for (n, fundo) in fundos.iter().enumerate() {
+            let (w, h) = [(320, 240), (426, 240), (240, 426), (322, 1080), (1920, 240)][n % 5];
+            for pose in [["nenhuma", "controle"], ["teclado", "auto"]][n / 5 % 2] {
+                let mut cfg = Config { fundo: fundo.clone(), pose: pose.into(), ..Default::default() };
+                let mut r = Renderer::new(w, h, &cfg);
+                for i in 0..8 {
+                    if i % 2 == 0 {
+                        cfg.reacao = ["padrao", "pulsar", "tremer", "quicar", "girar", "flutuar", "olhar"][(rng.next() * 6.99) as usize].into();
+                        cfg.zoom = rng.range(0.5, 4.0);
+                        cfg.foco = rng.next();
+                        (cfg.mover_x, cfg.mover_y) = (rng.range(-0.6, 0.6), rng.range(-0.6, 0.6));
+                        cfg.tamanho = rng.range(0.2, 2.0);
+                        cfg.intensidade = rng.range(0.2, 2.0);
+                        for p in [&mut cfg.controle, &mut cfg.teclado] {
+                            p.tamanho = rng.range(0.3, 2.5);
+                            p.inclinacao = rng.range(0.0, 90.0);
+                            p.giro = rng.range(-180.0, 180.0);
+                        }
+                        r.afk = rng.next() < 0.3;
+                        r.wave();
+                    }
+                    r.input.keys = vec![(rng.next() * 90.0) as u16, 0xE048];
+                    r.input.pad = Pad { connected: true, buttons: (rng.next() * 65535.0) as u16, lx: rng.range(-1.0, 1.0), rt: rng.next(), ..Default::default() };
+                    r.input.mouse_dx = rng.range(-900.0, 900.0);
+                    r.render(rng.range(0.0, 2.0), rng.next() * 0.3, false, &cfg);
+                }
+                assert!(r.frame.data().chunks_exact(4).all(|p| p[3] >= 250), "{fundo}/{pose}: quadro transparente");
+            }
+        }
+    }
+
+    /// Ampliar o personagem não pode fazer o acessório sumir.
+    #[test]
+    fn acessorio_nao_some_com_zoom() {
+        for pose in ["controle", "teclado"] {
+            for zoom in [1.0, 2.5, 4.0] {
+                let mut cfg = Config { fundo: "roxo".into(), zoom, foco: 0.0, mover_y: if zoom > 2.0 { -0.5 } else { 0.0 }, ..Default::default() };
+                (cfg.controle.tamanho, cfg.teclado.tamanho) = (1.5, 1.5);
+                let mut quadro = |pose: &str| {
+                    cfg.pose = pose.into();
+                    let mut r = Renderer::new(1080, 1920, &cfg);
+                    r.input.pad.connected = true;
+                    for _ in 0..4 {
+                        r.render(1.0 / 30.0, 0.0, false, &cfg);
+                    }
+                    r.frame
+                };
+                let (a, b) = (quadro(pose), quadro("nenhuma"));
+                let dif = a.data().chunks(4).zip(b.data().chunks(4)).filter(|(x, y)| x != y).count();
+                assert!(dif > 20_000, "{pose} com zoom {zoom}: só {dif} pixels");
+            }
+        }
     }
 }

@@ -346,15 +346,21 @@ pub struct Out {
     pub img: Pixmap,
     pub glow: Option<Pixmap>,
     pub origin: (f32, f32),
+    /// quanto ampliar ao desenhar (1, a não ser que o objeto seja grande demais)
+    pub scale: f32,
 }
 
 const SS: usize = 2;
 const CAM_D: f32 = 0.75;
+/// limite do desenho 3D (amostras, já com o 2x2 da suavização). O maior caso comum, câmera
+/// 1080x1920, usa 1,7 milhão; acima disso um quadro só passaria de 100 ms.
+const MAX_AMOSTRAS: usize = 1_800_000;
 
 pub struct Raster {
     depth: Vec<f32>,
-    col: Vec<[f32; 3]>,
-    em: Vec<[f32; 3]>,
+    /// triângulo visível em cada amostra (só vale onde `depth` foi escrita)
+    id: Vec<u32>,
+    tris: Vec<[u32; 3]>,
     sv: Vec<V3>,
     vc: Vec<[f32; 3]>,
     ve: Vec<[f32; 3]>,
@@ -370,7 +376,7 @@ impl Raster {
                 (s * 255.0 + 0.5) as u8
             })
             .collect();
-        Raster { depth: vec![], col: vec![], em: vec![], sv: vec![], vc: vec![], ve: vec![], lut }
+        Raster { depth: vec![], id: vec![], tris: vec![], sv: vec![], vc: vec![], ve: vec![], lut }
     }
 
     #[inline]
@@ -442,32 +448,41 @@ impl Raster {
         let mut h = ((y1 + pad).ceil() - oy) as usize;
         w = w.div_ceil(SS * 2) * SS * 2;
         h = h.div_ceil(SS * 2) * SS * 2;
-        if w * h > 3000 * 2000 {
-            return None;
+        if w * h > MAX_AMOSTRAS {
+            // grande demais (zoom alto): desenha menor e amplia, em vez de sumir com o objeto
+            let k = ((MAX_AMOSTRAS as f32 / (w * h) as f32).sqrt() * 0.95).min(0.95);
+            if !k.is_finite() || v.ppm * k < 1.0 {
+                return None;
+            }
+            let mut o = self.render(model, items, &View { ppm: v.ppm * k, ..*v })?;
+            o.scale /= k;
+            o.origin = (o.origin.0 / k, o.origin.1 / k);
+            return Some(o);
         }
         let n = w * h;
         self.depth.clear();
         self.depth.resize(n, f32::MAX);
-        self.col.clear();
-        self.col.resize(n, [0.0; 3]);
-        self.em.clear();
-        self.em.resize(n, [0.0; 3]);
+        // o triângulo só é lido onde a profundidade foi escrita: não precisa zerar
+        if self.id.len() < n {
+            self.id.resize(n, 0);
+        }
+        self.tris.clear();
 
         // ---- rasterização
         for (start, m) in &ranges {
             for t in m.idx.chunks_exact(3) {
-                let (a, b, c) = (start + t[0] as usize, start + t[1] as usize, start + t[2] as usize);
-                self.tri(a, b, c, ox, oy, w, h);
+                self.tri([0, 1, 2].map(|k| *start as u32 + t[k]), ox, oy, w, h);
             }
         }
 
-        // ---- resolve 2x2 -> 1x
+        // ---- resolve 2x2 -> 1x (a cor é calculada só aqui, só do que ficou visível)
         let (fw, fh) = (w / SS, h / SS);
         let mut img = Pixmap::new(fw as u32, fh as u32)?;
         let mut emis = vec![[0.0f32; 3]; fw * fh];
         {
             let d = img.data_mut();
             let inv = 1.0 / (SS * SS) as f32;
+            let mut ult = (u32::MAX, [0usize; 3], Bari::new([0.0; 3], [0.0; 3], [0.0; 3], 0.0, 0.0));
             for y in 0..fh {
                 for x in 0..fw {
                     let mut acc = [0.0f32; 3];
@@ -478,14 +493,20 @@ impl Raster {
                         for sx in 0..SS {
                             let i = row + sx;
                             if self.depth[i] < f32::MAX {
-                                let cc = self.col[i];
-                                acc[0] += cc[0];
-                                acc[1] += cc[1];
-                                acc[2] += cc[2];
-                                let e = self.em[i];
-                                ea[0] += e[0];
-                                ea[1] += e[1];
-                                ea[2] += e[2];
+                                // vizinhas quase sempre são do mesmo triângulo
+                                if self.id[i] != ult.0 {
+                                    let t = self.tris[self.id[i] as usize].map(|v| v as usize);
+                                    ult = (self.id[i], t, Bari::new(self.sv[t[0]], self.sv[t[1]], self.sv[t[2]], ox, oy));
+                                }
+                                let [ta, tb, tc] = ult.1;
+                                let (px, py) = ((x * SS + sx) as f32 + 0.5, (y * SS + sy) as f32 + 0.5);
+                                let (w0, w1, w2) = ult.2.at(px, py);
+                                let (ca, cb, cc) = (self.vc[ta], self.vc[tb], self.vc[tc]);
+                                let (e0, e1, e2) = (self.ve[ta], self.ve[tb], self.ve[tc]);
+                                for k in 0..3 {
+                                    acc[k] += w0 * ca[k] + w1 * cb[k] + w2 * cc[k];
+                                    ea[k] += w0 * e0[k] + w1 * e1[k] + w2 * e2[k];
+                                }
                                 cov += 1.0;
                             }
                         }
@@ -509,7 +530,7 @@ impl Raster {
         let glow = if v.glow > 0.01 { self.make_glow(&emis, fw, fh, v) } else { None };
         // origem do modelo (0,0,0) na imagem final
         let o = proj(world.apply([0.0; 3]));
-        Some(Out { img, glow, origin: ((o[0] - ox) / SS as f32, (o[1] - oy) / SS as f32) })
+        Some(Out { img, glow, origin: ((o[0] - ox) / SS as f32, (o[1] - oy) / SS as f32), scale: 1.0 })
     }
 
     fn make_glow(&self, emis: &[[f32; 3]], fw: usize, fh: usize, v: &View) -> Option<Pixmap> {
@@ -555,14 +576,12 @@ impl Raster {
         Some(p)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Marca as amostras em que este triângulo é o mais próximo da câmera.
     #[inline]
-    fn tri(&mut self, a: usize, b: usize, c: usize, ox: f32, oy: f32, w: usize, h: usize) {
-        let (pa, pb, pc) = (self.sv[a], self.sv[b], self.sv[c]);
-        let (ax, ay) = (pa[0] - ox, pa[1] - oy);
-        let (bx, by) = (pb[0] - ox, pb[1] - oy);
-        let (cx, cy) = (pc[0] - ox, pc[1] - oy);
-        let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    fn tri(&mut self, t: [u32; 3], ox: f32, oy: f32, w: usize, h: usize) {
+        let [pa, pb, pc] = t.map(|v| self.sv[v as usize]);
+        let bar = Bari::new(pa, pb, pc, ox, oy);
+        let Bari { ax, ay, bx, by, cx, cy, area, .. } = bar;
         // y da tela para baixo: faces da frente têm área negativa
         if area >= -1e-6 {
             return;
@@ -574,40 +593,69 @@ impl Raster {
         if minx > maxx || miny > maxy {
             return;
         }
-        let ia = 1.0 / area;
-        let (ca, cb, cc) = (self.vc[a], self.vc[b], self.vc[c]);
-        let (ea, eb, ec) = (self.ve[a], self.ve[b], self.ve[c]);
-        let emit = ea[0] + ea[1] + ea[2] + eb[0] + eb[1] + eb[2] + ec[0] + ec[1] + ec[2] > 0.0;
+        let id = self.tris.len() as u32;
+        self.tris.push(t);
+        // cada lado do triângulo cruza a linha num x; o trecho entre eles basta (com 1 pixel de
+        // folga: quem decide se o pixel está dentro continua sendo a conta exata abaixo)
+        let lados = [(bx, by, cx, cy), (cx, cy, ax, ay), (ax, ay, bx, by)];
         for y in miny..=maxy {
             let py = y as f32 + 0.5;
-            let row = y * w;
-            for x in minx..=maxx {
-                let px = x as f32 + 0.5;
-                // pesos baricêntricos
-                let w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * ia;
-                let w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * ia;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                    continue;
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for (x0, y0, x1, y1) in lados {
+                if (y0 <= py) != (y1 <= py) {
+                    let x = x0 + (x1 - x0) * ((py - y0) / (y1 - y0));
+                    lo = lo.min(x);
+                    hi = hi.max(x);
                 }
+            }
+            if lo > hi {
+                continue;
+            }
+            let (xa, xb) = (minx.max((lo - 1.5).max(0.0) as usize), maxx.min((hi + 1.0).max(0.0) as usize));
+            if xa > xb {
+                continue;
+            }
+            let r = y * w + xa..y * w + xb + 1;
+            // sem desvios dentro do laço: o compilador faz 4 amostras por vez
+            let xa = xa as i32;
+            for (i, (d, o)) in self.depth[r.clone()].iter_mut().zip(&mut self.id[r]).enumerate() {
+                let (w0, w1, w2) = bar.at((xa + i as i32) as f32 + 0.5, py);
                 let z = w0 * pa[2] + w1 * pb[2] + w2 * pc[2];
-                let i = row + x;
-                if z >= self.depth[i] {
-                    continue;
-                }
-                self.depth[i] = z;
-                self.col[i] = [
-                    w0 * ca[0] + w1 * cb[0] + w2 * cc[0],
-                    w0 * ca[1] + w1 * cb[1] + w2 * cc[1],
-                    w0 * ca[2] + w1 * cb[2] + w2 * cc[2],
-                ];
-                self.em[i] = if emit {
-                    [w0 * ea[0] + w1 * eb[0] + w2 * ec[0], w0 * ea[1] + w1 * eb[1] + w2 * ec[1], w0 * ea[2] + w1 * eb[2] + w2 * ec[2]]
-                } else {
-                    [0.0; 3]
-                };
+                let ok = (w0 >= 0.0) & (w1 >= 0.0) & (w2 >= 0.0) & (z < *d);
+                *d = if ok { z } else { *d };
+                *o = if ok { id } else { *o };
             }
         }
+    }
+}
+
+/// Triângulo na tela e os pesos de cada canto (coordenadas baricêntricas) num ponto.
+#[derive(Clone, Copy)]
+struct Bari {
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    cx: f32,
+    cy: f32,
+    area: f32,
+    ia: f32,
+}
+
+impl Bari {
+    #[inline(always)]
+    fn new(pa: V3, pb: V3, pc: V3, ox: f32, oy: f32) -> Self {
+        let (ax, ay) = (pa[0] - ox, pa[1] - oy);
+        let (bx, by) = (pb[0] - ox, pb[1] - oy);
+        let (cx, cy) = (pc[0] - ox, pc[1] - oy);
+        let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        Bari { ax, ay, bx, by, cx, cy, area, ia: 1.0 / area }
+    }
+    #[inline(always)]
+    fn at(&self, px: f32, py: f32) -> (f32, f32, f32) {
+        let w0 = ((self.bx - px) * (self.cy - py) - (self.by - py) * (self.cx - px)) * self.ia;
+        let w1 = ((self.cx - px) * (self.ay - py) - (self.cy - py) * (self.ax - px)) * self.ia;
+        (w0, w1, 1.0 - w0 - w1)
     }
 }
 

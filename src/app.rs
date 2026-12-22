@@ -436,6 +436,11 @@ pub fn run() {
     // pior quadro dos últimos 5 s (todo o trabalho do quadro, não só o desenho)
     let (mut worst_win, mut worst_ms, mut worst_reset) = (0.0f32, 0.0f32, Instant::now() + Duration::from_secs(5));
     let mut next_slow_log = Instant::now();
+    // tempo de cada etapa (desenho, NV12, câmera) somado desde a última linha no log
+    let mut etapas = [0.0f32; 3];
+    let mut etapas_n = 0u32;
+    let mut etapas_desde = Instant::now();
+    let mut etapas_de = String::new();
     // troca de tamanho/FPS da câmera: espera os valores pararem de mudar um instante
     let mut size_pending: Option<Instant> = None;
     let mut was_down = false;
@@ -477,6 +482,9 @@ pub fn run() {
     let mut nobody_since: Option<Instant> = None;
     let mut economy = false;
     let mut afk_msg: Option<String> = None;
+    let mut next_test_beep = Instant::now();
+    // próximo bipe do AFK
+    let mut next_beep = Instant::now() + Duration::from_secs_f32(cfg.afk_bipe.max(1.0));
     // captura de tecla: (0 = AFK, 1 = tchau)
     let mut capture: Option<(usize, crate::afk::Capture)> = None;
     let mut hk = [(cfg.afk_tecla, cfg.afk_mods), (cfg.tchau_tecla, cfg.tchau_mods)];
@@ -755,6 +763,20 @@ pub fn run() {
             afk = !afk;
             renderer.afk = afk;
             log(if afk { "AFK ligado" } else { "AFK desligado" });
+            // aviso de que funcionou: som (ligar sobe, desligar desce) e, com a janela fechada, o balão
+            if cfg.afk_som {
+                crate::som::tocar(if afk { crate::som::Som::Liga } else { crate::som::Som::Desliga }, cfg.afk_volume);
+            }
+            next_beep = now + Duration::from_secs_f32(cfg.afk_bipe.max(1.0));
+            if win.is_none() {
+                notices.clear();
+                notices.push(if afk {
+                    ("AFK ligado".into(), "Olho fechado e microfone mudo até você voltar.".into())
+                } else {
+                    ("AFK desligado".into(), "Bem-vindo de volta!".into())
+                });
+                next_notice = now;
+            }
             if afk && cfg.afk_mutar {
                 let alvo = if cfg.afk_microfone.is_empty() { cfg.microfone.clone() } else { cfg.afk_microfone.clone() };
                 match crate::afk::set_mic_mute(&alvo, true, false) {
@@ -786,6 +808,11 @@ pub fn run() {
                     }
                 }
             }
+        }
+        // bipe de lembrete enquanto estiver AFK
+        if afk && cfg.afk_bipe >= 1.0 && now >= next_beep {
+            crate::som::tocar(crate::som::Som::Bipe, cfg.afk_volume);
+            next_beep = now + Duration::from_secs_f32(cfg.afk_bipe);
         }
         // desmuta o que ficou mudo (execução anterior que fechou no AFK, ou falha ao voltar)
         if !afk {
@@ -893,10 +920,32 @@ pub fn run() {
         // ---- desenha + envia
         let r0 = Instant::now();
         let level = f32::from_bits(rms.load(Ordering::Relaxed));
+        // resumo no log a cada 10 minutos, ou quando muda o que está sendo desenhado
+        let cena = format!("{w}x{h} @ {fps}, fundo {}, pose {}", cfg.fundo, cfg.pose);
+        if cena != etapas_de || now - etapas_desde > Duration::from_secs(600) {
+            // menos de 10 s é só passagem (escolhendo fundo no menu): não vale uma linha
+            if etapas_n as f32 > fps as f32 * 10.0 {
+                let [d, n, c] = etapas.map(|t| t / etapas_n as f32);
+                log(&format!("desempenho ({etapas_de}): desenho {d:.1} + nv12 {n:.1} + câmera {c:.1} ms por quadro, média de {etapas_n} quadros"));
+            }
+            etapas = [0.0; 3];
+            etapas_n = 0;
+            etapas_desde = now;
+            etapas_de = cena;
+        }
         renderer.render(dt, level, fake, &cfg);
+        let r1 = Instant::now();
         conv.convert(renderer.frame.data(), w as usize, h as usize, &mut nv12);
+        let r2 = Instant::now();
         if let Some(c) = cam.as_mut() {
             c.send(&nv12, (start.elapsed().as_nanos() / 100) as u64);
+        }
+        if !economy {
+            // no modo econômico o processador desacelera e a medida não vale
+            for (soma, t) in etapas.iter_mut().zip([r1 - r0, r2 - r1, r2.elapsed()]) {
+                *soma += t.as_secs_f32() * 1000.0;
+            }
+            etapas_n += 1;
         }
         render_ms = render_ms * 0.95 + r0.elapsed().as_secs_f32() * 1000.0 * 0.05;
 
@@ -1018,6 +1067,10 @@ pub fn run() {
                     }
                     preset_msg = Some((format!("Preset \"{n}\" apagado."), now));
                 }
+                if act.som_teste && now >= next_test_beep {
+                    next_test_beep = now + Duration::from_millis(350);
+                    crate::som::tocar(crate::som::Som::Bipe, cfg.afk_volume);
+                }
                 if act.wave {
                     renderer.wave();
                 }
@@ -1078,7 +1131,7 @@ pub fn run() {
             worst_reset = now + Duration::from_secs(5);
         }
         if work_ms > (frame_dur.as_secs_f32() * 3000.0).max(100.0) && now >= next_slow_log {
-            log(&format!("quadro lento: {work_ms:.0} ms (o normal é {render_ms:.1} ms)"));
+            log(&format!("quadro lento: {work_ms:.0} ms (o normal é {render_ms:.1} ms; {etapas_de}{})", if economy { ", modo econômico" } else { "" }));
             next_slow_log = now + Duration::from_secs(30);
         }
 
