@@ -132,32 +132,26 @@ impl ImageBg {
         if drift {
             let ox = (0.5 + 0.5 * (t * 0.045).sin()) * mx;
             let oy = (0.5 + 0.5 * (t * 0.031 + 1.3).cos()) * my;
-            // deslocamento sub-pixel: os 4 pesos são iguais para a imagem toda,
-            // então é uma interpolação bilinear bem barata (inteiros).
+            // deslocamento sub-pixel: os pesos são iguais para a imagem toda, então cada linha
+            // vira duas misturas simples de bytes (vertical e horizontal), em 16 bits
             let (ix, iy) = (ox.floor() as usize, oy.floor() as usize);
-            let (fx, fy) = (((ox - ix as f32) * 256.0) as u32, ((oy - iy as f32) * 256.0) as u32);
-            let (w00, w10, w01, w11) = ((256 - fx) * (256 - fy), fx * (256 - fy), (256 - fx) * fy, fx * fy);
-            let sw = self.pix.width() as usize;
-            let src = self.pix.data();
-            let fwp = frame.width() as usize;
-            let fhp = frame.height() as usize;
-            let dst = frame.data_mut();
-            for y in 0..fhp {
-                let r0 = &src[((iy + y) * sw + ix) * 4..];
-                let r1 = &src[((iy + y + 1).min(self.pix.height() as usize - 1) * sw + ix) * 4..];
-                let o = &mut dst[y * fwp * 4..(y + 1) * fwp * 4];
-                // vizinho da direita sem passar do fim da linha (com o deslocamento no máximo,
-                // ix + fwp chega na largura da imagem e o último pixel não tem vizinho)
-                let last = (sw - ix).min(r0.len() / 4).min(r1.len() / 4) - 1;
-                for x in 0..fwp {
-                    let a = x * 4;
-                    let b = (x + 1).min(last) * 4;
-                    for c in 0..3 {
-                        let v = r0[a + c] as u32 * w00 + r0[b + c] as u32 * w10 + r1[a + c] as u32 * w01 + r1[b + c] as u32 * w11;
-                        o[a + c] = (v >> 16) as u8;
-                    }
-                    o[a + 3] = 255;
+            let (fx, fy) = (((ox - ix as f32) * 256.0) as u16, ((oy - iy as f32) * 256.0) as u16);
+            let mix = |o: &mut [u8], a: &[u8], b: &[u8], f: u16| {
+                for ((o, a), b) in o.iter_mut().zip(a).zip(b) {
+                    *o = ((*a as u16 * (256 - f) + *b as u16 * f + 128) >> 8) as u8;
                 }
+            };
+            let (sw, sh) = (self.pix.width() as usize, self.pix.height() as usize);
+            let src = self.pix.data();
+            let n = frame.width() as usize * 4;
+            // na borda direita não existe vizinho: usa o próprio pixel (o peso dele já é zero)
+            let dx = if ix * 4 + n < sw * 4 { 4 } else { 0 };
+            let mut linha = vec![0u8; n + dx];
+            for (y, o) in frame.data_mut().chunks_exact_mut(n).enumerate() {
+                let i0 = ((iy + y) * sw + ix) * 4;
+                let i1 = ((iy + y + 1).min(sh - 1) * sw + ix) * 4;
+                mix(&mut linha, &src[i0..i0 + n + dx], &src[i1..i1 + n + dx], fy);
+                mix(o, &linha, &linha[dx..], fx);
             }
         } else {
             // recorte central, cópia direta (mais barato)
@@ -174,34 +168,39 @@ impl ImageBg {
         }
     }
 
-    /// Granulado de filme: soma um ladrilho de ruído com deslocamento aleatório.
     /// Clareia o quadro inteiro (luz "acendendo" com a voz).
     pub fn brighten(frame: &mut Pixmap, add: [u8; 3]) {
-        for px in frame.data_mut().chunks_exact_mut(4) {
-            px[0] = px[0].saturating_add(add[0]);
-            px[1] = px[1].saturating_add(add[1]);
-            px[2] = px[2].saturating_add(add[2]);
+        // blocos de 16 pixels: o compilador soma 16 bytes por vez
+        let mut soma = [0u8; 64];
+        for px in soma.chunks_exact_mut(4) {
+            px[..3].copy_from_slice(&add);
+        }
+        for bloco in frame.data_mut().chunks_mut(64) {
+            for (v, s) in bloco.iter_mut().zip(&soma) {
+                *v = v.saturating_add(*s);
+            }
         }
     }
 
+    /// Granulado de filme: soma um ladrilho de ruído com deslocamento aleatório.
     pub fn grain(&mut self, frame: &mut Pixmap, strength: f32) {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
         let (ox, oy) = ((self.seed >> 8) as usize % NT, (self.seed >> 20) as usize % NT);
         let k = (strength * 256.0) as i32;
         let w = frame.width() as usize;
         let d = frame.data_mut();
-        // ruído pré-escalado para esta força
-        let mut row_n = [0i16; NT];
+        // ruído da linha já na força certa e repetido nos 3 canais (alfa = 0)
+        let mut row_n = [0i16; NT * 4];
         for (y, line) in d.chunks_exact_mut(w * 4).enumerate() {
             let nr = &self.noise[((y + oy) % NT) * NT..((y + oy) % NT) * NT + NT];
-            for (i, v) in row_n.iter_mut().enumerate() {
-                *v = ((nr[(i + ox) % NT] as i32 * k) >> 8) as i16;
+            for (i, v) in row_n.chunks_exact_mut(4).enumerate() {
+                let n = ((nr[(i + ox) % NT] as i32 * k) >> 8) as i16;
+                v[..3].copy_from_slice(&[n; 3]);
             }
-            for (x, px) in line.chunks_exact_mut(4).enumerate() {
-                let n = row_n[x & (NT - 1)];
-                px[0] = (px[0] as i16 + n).clamp(0, 255) as u8;
-                px[1] = (px[1] as i16 + n).clamp(0, 255) as u8;
-                px[2] = (px[2] as i16 + n).clamp(0, 255) as u8;
+            for bloco in line.chunks_mut(NT * 4) {
+                for (v, n) in bloco.iter_mut().zip(&row_n) {
+                    *v = (*v as i16 + n).clamp(0, 255) as u8;
+                }
             }
         }
     }
@@ -222,5 +221,41 @@ mod tests {
                 bg.draw(&mut frame, i as f32 * 0.37, true);
             }
         }
+    }
+
+    fn fundo(w: u32, h: u32) -> ImageBg {
+        let (tw, th) = (((w as f32) * MARGIN).ceil() as u32, ((h as f32) * MARGIN).ceil() as u32);
+        let original: Vec<u8> = (0..tw * th).flat_map(|i| [(i % tw * 7) as u8, (i / tw * 5) as u8, (i * 3) as u8, 255]).collect();
+        let mut b = ImageBg { key: "t".into(), original, pix: Pixmap::new(tw, th).unwrap(), darken: -1.0, noise: vec![5; NT * NT], seed: 1 };
+        b.set_darken(0.0);
+        b
+    }
+
+    /// O passeio encosta na borda da imagem de tempos em tempos (foi o que derrubava o app).
+    #[test]
+    fn movimento_nunca_passa_da_borda() {
+        for (w, h) in [(1920, 1080), (322, 240), (240, 426)] {
+            let bg = fundo(w, h);
+            let mut f = Pixmap::new(w, h).unwrap();
+            // instantes em que o seno vale exatamente 1 (borda direita) e o cosseno 1 (borda de baixo)
+            let passo = if w == 1920 { 97.0 } else { 0.5 };
+            let bordas = [std::f32::consts::FRAC_PI_2 / 0.045, (std::f32::consts::TAU - 1.3) / 0.031];
+            for t in bordas.into_iter().chain((0..1200).map(|i| i as f32 * passo).take(if w == 1920 { 40 } else { 1200 })) {
+                bg.draw(&mut f, t, true);
+            }
+            assert!(f.data().chunks_exact(4).all(|p| p[3] == 255));
+        }
+    }
+
+    /// Granulado e clarear mexem só na cor, nunca no alfa, e não estouram.
+    #[test]
+    fn granulado_e_clarear() {
+        let mut bg = fundo(322, 240);
+        let mut f = Pixmap::new(322, 240).unwrap();
+        f.fill(tiny_skia::Color::from_rgba8(252, 100, 0, 255));
+        bg.grain(&mut f, 1.0);
+        assert!(f.data().chunks_exact(4).all(|p| p == [255, 105, 5, 255]));
+        ImageBg::brighten(&mut f, [10, 10, 1]);
+        assert!(f.data().chunks_exact(4).all(|p| p == [255, 115, 6, 255]));
     }
 }

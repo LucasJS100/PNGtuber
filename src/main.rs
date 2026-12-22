@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod blit;
 mod ceu;
 mod config;
 mod estetica;
@@ -319,5 +320,85 @@ fn demo(out: &str) {
         let rms = if talk { 0.25 + 0.15 * (t * 17.0).sin().abs() } else { 0.0 };
         r.render(dt, rms, false, &cfg);
         r.frame.save_png(format!("{out}/demo_{i:03}.png")).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod perfil {
+    use std::time::Instant;
+
+    /// Mediana do tempo de `n` repetições, em ms (a média oscila com o resto da máquina).
+    fn ms(n: u32, mut f: impl FnMut(u32)) -> f64 {
+        let mut t: Vec<f64> = (0..n)
+            .map(|i| {
+                let t0 = Instant::now();
+                f(i);
+                t0.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        t.sort_by(f64::total_cmp);
+        t[t.len() / 2]
+    }
+
+    /// Tempo do quadro com um preset de verdade: PRESET=arquivo.toml cargo test --release preset_real -- --ignored --nocapture
+    #[test]
+    #[ignore = "medição de tempo, não é um teste"]
+    fn preset_real() {
+        let cfg: crate::config::Config = toml::from_str(&std::fs::read_to_string(std::env::var("PRESET").unwrap()).unwrap()).unwrap();
+        let (w, h) = (cfg.camera.largura, cfg.camera.altura);
+        let mut r = crate::render::Renderer::new(w, h, &cfg);
+        for (nome, voz, mexe) in [("calado, parado", 0.0, false), ("falando, parado", 0.05, false), ("falando, jogando", 0.05, true)] {
+            for _ in 0..40 {
+                r.render(1.0 / 30.0, voz, false, &cfg);
+            }
+            let t = ms(90, |i| {
+                if mexe {
+                    r.input.keys = if i % 8 < 4 { vec![0x11, 0x1E] } else { vec![0x20] };
+                    r.input.mouse_dx = (i as f32 * 0.4).sin() * 40.0;
+                }
+                r.render(1.0 / 30.0, voz, false, &cfg)
+            });
+            println!("{w}x{h} {nome:18} {t:6.2} ms");
+        }
+        if let Ok(p) = std::env::var("SAIDA") {
+            r.frame.save_png(p).unwrap();
+        }
+    }
+
+    /// Tempo de cada etapa do quadro (rode com: cargo test --release perfil -- --ignored --nocapture).
+    #[test]
+    #[ignore = "medição de tempo, não é um teste"]
+    fn etapas_do_quadro() {
+        let imgs = crate::imgbg::list(std::path::Path::new("fundos"));
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (1080, 1920)] {
+            println!("== {w}x{h}");
+            let mut f = tiny_skia::Pixmap::new(w, h).unwrap();
+            let (nome, caminho) = &imgs[0];
+            let mut bg = crate::imgbg::ImageBg::load(nome, caminho, w, h, 0.15).unwrap();
+            println!("imagem parada     {:6.2} ms", ms(60, |i| bg.draw(&mut f, i as f32 / 30.0, false)));
+            println!("imagem movimento  {:6.2} ms", ms(60, |i| bg.draw(&mut f, i as f32 / 30.0, true)));
+            println!("granulado         {:6.2} ms", ms(60, |_| bg.grain(&mut f, 1.0)));
+            println!("clarear (voz)     {:6.2} ms", ms(60, |_| crate::imgbg::ImageBg::brighten(&mut f, [9, 8, 7])));
+            let conv = crate::nv12::Converter::new("709", "limitada", 1.0);
+            let mut out = vec![0u8; (w * h * 3 / 2) as usize];
+            println!("nv12              {:6.2} ms", ms(60, |_| conv.convert(f.data(), w as usize, h as usize, &mut out)));
+            for (fundo, pose, voz) in [("roxo", "nenhuma", 0.0), ("roxo", "nenhuma", 0.06), ("roxo", "controle", 0.06), ("roxo", "teclado", 0.06), ("galaxia", "nenhuma", 0.06), ("ceu", "nenhuma", 0.06), ("hiperespaco", "nenhuma", 0.06), ("img", "nenhuma", 0.06), ("img", "teclado", 0.06)] {
+                let mut cfg = crate::config::Config { fundo: if fundo == "img" { format!("img:{nome}") } else { fundo.into() }, pose: pose.into(), ..Default::default() };
+                cfg.zoom = 1.4;
+                let mut r = crate::render::Renderer::new(w, h, &cfg);
+                r.images = imgs.clone();
+                for _ in 0..30 {
+                    r.render(1.0 / 30.0, voz, false, &cfg);
+                }
+                let t = ms(60, |i| {
+                    // teclas e analógicos mudando, como num jogo
+                    r.input.keys = if i % 8 < 4 { vec![0x11, 0x1E] } else { vec![0x20] };
+                    r.input.pad = crate::pose::Pad { connected: true, lx: (i as f32 * 0.3).sin(), rx: (i as f32 * 0.2).cos(), ..Default::default() };
+                    r.input.mouse_dx = (i as f32 * 0.4).sin() * 40.0;
+                    r.render(1.0 / 30.0, voz, false, &cfg)
+                });
+                println!("render {fundo:12} pose {pose:9} voz {voz:.2}  {t:6.2} ms");
+            }
+        }
     }
 }

@@ -1,11 +1,12 @@
 //! Poses com acessórios: controle (segue o seu controle de verdade) e teclado + mouse
 //! (seguem as teclas e o mouse). Só as mãos brilhantes aparecem, sem braços.
+use crate::blit::{self, Mode};
 use crate::config::{Config, Prop};
 use crate::prop3d::*;
 use crate::prop3d::Mat;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use tiny_skia::{BlendMode, FilterQuality, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Pixmap, Transform};
 
 // botões XInput
 pub const PAD_UP: u16 = 0x0001;
@@ -414,23 +415,9 @@ impl PoseScene {
         if opacity <= 0.002 {
             return;
         }
-        frame.draw_pixmap(
-            0,
-            0,
-            out.img.as_ref(),
-            &PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear },
-            Transform::from_translate(px, py),
-            None,
-        );
+        blit::draw(frame, &out.img, Transform::from_row(out.scale, 0.0, 0.0, out.scale, px, py), opacity, Mode::Over);
         if let Some(g) = &out.glow {
-            frame.draw_pixmap(
-                0,
-                0,
-                g.as_ref(),
-                &PixmapPaint { opacity: opacity * 0.6, blend_mode: BlendMode::Plus, quality: FilterQuality::Bilinear },
-                Transform::from_row(2.0, 0.0, 0.0, 2.0, px, py),
-                None,
-            );
+            blit::draw(frame, g, Transform::from_row(2.0 * out.scale, 0.0, 0.0, 2.0 * out.scale, px, py), opacity * 0.6, Mode::Add);
         }
     }
 
@@ -811,23 +798,9 @@ impl PoseScene {
         let (px, py) = (pt[0].x - out.origin.0, pt[0].y - out.origin.1);
         // brilho por baixo (vira uma aura em volta) e a mão por cima, mantendo o relevo
         if let Some(g) = &out.glow {
-            frame.draw_pixmap(
-                0,
-                0,
-                g.as_ref(),
-                &PixmapPaint { opacity: vis, blend_mode: BlendMode::Plus, quality: FilterQuality::Bilinear },
-                Transform::from_row(2.0, 0.0, 0.0, 2.0, px, py),
-                None,
-            );
+            blit::draw(frame, g, Transform::from_row(2.0 * out.scale, 0.0, 0.0, 2.0 * out.scale, px, py), vis, Mode::Add);
         }
-        frame.draw_pixmap(
-            0,
-            0,
-            out.img.as_ref(),
-            &PixmapPaint { opacity: vis, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear },
-            Transform::from_translate(px, py),
-            None,
-        );
+        blit::draw(frame, &out.img, Transform::from_row(out.scale, 0.0, 0.0, out.scale, px, py), vis, Mode::Over);
     }
 }
 
